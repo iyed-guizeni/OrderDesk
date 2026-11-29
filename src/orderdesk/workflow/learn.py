@@ -19,7 +19,12 @@ def make_learn_node(aliases: AliasWriter) -> Callable[[WorkflowState], dict]:
         forgotten = 0
         if state.approved_order.customer_id is not None:
             for words, code in aliases_to_learn(state.approved_order, state.extracted_order):
-                outcome = aliases.learn_alias(state.approved_order.customer_id, words, code)
+                outcome = aliases.learn_alias(
+                    state.approved_order.customer_id,
+                    words,
+                    code,
+                    state.email.email_id,
+                )
                 if outcome == "learned":
                     learned += 1
                 elif outcome == "forgotten":

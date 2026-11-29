@@ -30,6 +30,7 @@ class MemoryCatalogue:
         self._tokens = {key: tokens(f"{p.code} {p.name} {p.finish or ''}") for key, p in self._products.items()}
         self._draft_ids_by_origin: dict[str, str] = {}
         self._draft_quotations: dict[str, QuotationRequest] = {}
+        self._alias_events: dict[tuple[int, int, str], str] = {}
 
     def find_customer(self, email: str) -> Customer | None:
         return self._customers.get(email.strip().lower())
@@ -84,13 +85,24 @@ class MemoryCatalogue:
         self._draft_quotations[quotation_id] = request
         return quotation_id
 
-    def learn_alias(self, customer_id: int, text: str, code: str) -> AliasOutcome:
-        key = (customer_id, normalize(text))
+    def learn_alias(self, customer_id: int, text: str, code: str, email_id: int) -> AliasOutcome:
+        text_norm = normalize(text)
+        if not text_norm:
+            raise ValueError("alias text has no normalised words")
+        event_key = (email_id, customer_id, text_norm)
+        recorded = self._alias_events.get(event_key)
+        if recorded is not None:
+            return recorded
+
+        key = (customer_id, text_norm)
         existing = self._aliases.get(key)
         if existing is None:
             self._aliases[key] = code
-            return "learned"
-        if existing == code:
-            return "unchanged"
-        del self._aliases[key]
-        return "forgotten"
+            outcome: AliasOutcome = "learned"
+        elif existing == code:
+            outcome = "unchanged"
+        else:
+            del self._aliases[key]
+            outcome = "forgotten"
+        self._alias_events[event_key] = outcome
+        return outcome

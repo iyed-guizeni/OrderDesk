@@ -73,6 +73,7 @@ class ReviewResult(BaseModel):
     outcome: Literal["approved", "rejected", "asked_again", "not_waiting"]
     errors: list[str] = []
     erp_quotation_id: str | None = None
+    finished_earlier_decision: bool = False
 
 
 def pending_draft(
@@ -94,7 +95,7 @@ def pending_draft(
             if draft_data is not None:
                 draft = DraftOrder.model_validate(draft_data)
                 return draft, list(payload.get("errors", []))
-    raise RuntimeError(f"email {email_id} is marked waiting_review without a review interrupt")
+    return None
 
 
 def submit_review(
@@ -112,11 +113,20 @@ def submit_review(
     reviewer = decision.get("reviewer")
     if not isinstance(reviewer, str):
         reviewer = None
+    config = {"configurable": {"thread_id": run.thread_id}}
     try:
-        result = graph.invoke(
-            Command(resume=decision),
-            {"configurable": {"thread_id": run.thread_id}},
-        )
+        snapshot = graph.get_state(config)
+        if any(task.interrupts for task in snapshot.tasks):  # the normal case: the review is waiting
+            result = graph.invoke(Command(resume=decision), config)
+            finished_earlier = False
+        elif snapshot.next:
+            # A decision was applied, then write_draft or learn failed: finish it, ignore the new answer.
+            # Safe because both are idempotent per email (demo_quotations origin, product_synonym_events).
+            result = graph.invoke(None, config)
+            finished_earlier = True
+        else:  # the thread already ended: only the status was not saved
+            result = dict(snapshot.values)
+            finished_earlier = True
     except Exception:
         email_workflows.finish_review(
             conn,
@@ -143,7 +153,11 @@ def submit_review(
             reviewer,
             quotation_id,
         )
-        return ReviewResult(outcome="approved", erp_quotation_id=quotation_id)
+        return ReviewResult(
+            outcome="approved",
+            erp_quotation_id=quotation_id,
+            finished_earlier_decision=finished_earlier,
+        )
 
     email_workflows.finish_review(conn, tenant_id, email_id, "rejected", reviewer, None)
-    return ReviewResult(outcome="rejected")
+    return ReviewResult(outcome="rejected", finished_earlier_decision=finished_earlier)

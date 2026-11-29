@@ -1,56 +1,78 @@
-# Review Report: batch 3 (checkpointer, worker runs the graph, review service)
+# Review Report: batch 4 (draft quotations and product synonyms in Postgres)
 
-**Verdict: accepted, with 2 small corrections made by the lead.**
+**Verdict: accepted, after corrections by the lead** (3 code fixes, 2 missing tests added, 1 new finding fixed).
 
 ## Checked independently
-- `scripts/migrate.py`: "database is up to date" (0005 and the LangGraph tables already applied by Copilot's run).
-- `pytest tests/unit -q`: **267 passed**.
-- `pytest tests/integration -q` with app-db up: **33 passed, 0 skipped**.
+- `pytest tests/unit -q`: **269 passed** (268 + 1 new allowlist test).
+- `pytest tests/integration -q` with app-db up: **44 passed, 0 skipped** (42 + 2 tests the lead added). Also
+  passes with `LANGGRAPH_STRICT_MSGPACK=true`.
 - `ruff check` on every touched file: clean.
-- `from orderdesk.workflow.studio import make_graph`: builds (17 nodes).
-- `scripts/review.py list` → "No emails are waiting for review.", exit 0.
-  `approve 1 --qty 1=abc` → clear message, exit 2.
+- **Live end to end, run by the lead** (real LLMs), with two synthetic emails from the demo customer
+  "Sanitaire Rhône" (written to the scratchpad, not committed):
+  - worker `--once` → both emails `waiting_review`; both lines resolved (PF60375, PH60252), total 800.00;
+  - `approve 862` → `DRAFT-0023`; a new `show 862` process reads the stored quotation from Postgres;
+  - `approve 862` again → `not_waiting`, exit 1;
+  - synonyms: email 862 → 2 × `learned`; `approve 863` → 2 × `unchanged`, `times_used = 2`.
+- Copilot's own manual run didn't reach an approval, because the fixture senders aren't demo customers. It
+  reported that honestly instead of changing data.
 
 ## Acceptance criteria
-- [x] Unit tests: 260 earlier + new.
-- [x] Integration tests: 20 earlier + new, no skips.
-- [x] Migrate applies 0005 + checkpoint tables; a second run changes nothing.
-- [x] Ruff clean; the extra lint fixes in the eval scripts are small and on touched files (accepted).
-- [x] `workflow.app` builds nothing at import (test strengthened, see below); Studio works.
-- [x] Worker builds graph + checkpointer once; a re-delivered job past `running` calls no LLM (tested).
-- [x] Review from a second graph object on a new connection resumes the thread (tested), and the `date`
-      round-trip through Postgres works.
-- [x] Only one review applied (atomic `UPDATE … WHERE status = 'waiting_review'`); a resume error restores
-      `waiting_review` (tested).
-- [x] No SQL outside `db/`; every query filters by tenant (after correction 1).
-- [x] Logs carry only tenant id, email id, status and the error class name. The old log of sender and subject
-      in `process_email` was removed, a good catch.
+- [x] Unit and integration suites pass, no skips.
+- [x] Migrate applies 0006; a second run changes nothing.
+- [x] Ruff clean on touched files.
+- [x] The same origin from two connections gives one quotation and one set of lines (`test_demo_quotations`).
+- [x] A learn re-run for the same email changes nothing, also after `forgotten` (`test_product_synonyms`).
+- [x] The worker and the reviewer share drafts and synonyms, and a learned synonym is used by the next email
+      (**tests added by the lead**, see below).
+- [x] Batch-3 open points 1 and 2 are fixed and tested.
+- [x] Every query is tenant-scoped. `demo_quotation_lines` has no `tenant_id`, but is only read through a quotation
+      id already checked for the tenant.
+- [x] No SQL outside `db/`; logs carry ids only.
+- [x] Studio builds.
 
 ## Corrections made by the lead
-1. **`email_workflows.start`: the INSERT trusted the job's tenant id.** The foreign key only checks that the
-   email id exists, so a job with a wrong tenant could create a workflow row under the wrong tenant before
-   `load_email_context` failed. It now inserts with `SELECT … FROM emails WHERE id = %s AND tenant_id = %s`,
-   so the row is created only for the email's real tenant.
-2. **`test_importing_app_does_not_load_settings` was weak.** `app.py` doesn't import `config`, so patching
-   `load_settings` could never fail. The test now also patches `make_fallback_llm`, `make_fallback_chat` and
-   `build_graph` before the reload, then reloads again to restore the real names.
+1. **`submit_review` had a test-only branch in production code.** `except AttributeError: snapshot = None`
+   treated "this object has no `get_state`" as "a review is waiting", only so that the `RaisingGraph` fake would
+   pass. Production code must not be shaped around a fake. Removed. The fake is now `RaisingResumeGraph`, which
+   wraps the real graph for `get_state` and raises on `invoke`. I also simplified the "thread already ended"
+   branch to `dict(snapshot.values)` and commented the three cases.
+2. **A retry reused the previous run id** (`run_id = run.trace_id or uuid4()`). A retry is a new run, and
+   LangSmith run ids must be unique. Reusing the id would mix two runs, or be rejected. Now: always `uuid4()`,
+   saved with `set_trace_id` before the invoke. The crash-recovery path still reuses the **saved** id, which is
+   right, because that run really paused.
+3. **`mark_finished` cleared `trace_id`.** That was done only to keep an old test's `trace_id is None`. It threw
+   away the trace of every non-review run. Removed; the test now asserts that the finished run keeps its trace.
+4. Minor: `get_quotation` hard-coded `"DRAFT-"` in its regex. It now uses `DRAFT_PREFIX`.
+
+## Missing tests added by the lead (Task 4d, tests 1 and 2)
+- `test_worker_and_reviewer_share_drafts_and_synonyms_through_postgres`:
+  - the worker, the reviewer and a third reader each use their own adapter objects and connections;
+  - the third one reads the quotation (`get_quotation`) and the synonym (`find_alias`);
+  - nothing lands in the in-memory catalogue.
+- `test_a_learned_synonym_resolves_the_next_email_without_llm`: after the first approval, a second email from
+  the same customer (the fixture with a new Message-ID) resolves with `method == "alias"`, with no choose-LLM
+  call.
+
+## New finding fixed by the lead: checkpoint deserialization allowlist
+The live run printed, for every resume: *"Deserializing unregistered type orderdesk.domain.… from checkpoint.
+This will be blocked in a future version."* After a LangGraph upgrade, **every resume would fail**. That would
+mean every email waiting for review was stuck.
+- `db/checkpointer.py` now passes `JsonPlusSerializer(allowed_msgpack_modules=STATE_TYPES)` to `PostgresSaver`.
+- `STATE_TYPES` is **derived from `WorkflowState`'s fields, recursively**, so a new state field is allowed
+  automatically.
+- It is also a security gain: only our own types can be loaded from the checkpoint table.
+- Test: `tests/unit/test_checkpointer_types.py`. The integration suite passes in strict mode.
 
 ## Notes (not blocking)
-- `pending_draft` also reads the errors from the interrupt payload: matches the review node's
-  `{"draft", "errors"}`.
-- Row → model uses `zip(WorkflowRun.model_fields, row)`: correct, but it depends on the column order in
-  `_WORKFLOW_COLUMNS` matching the field order. Keep them together if a column is added.
-- Checkpoint rows of test threads are not deleted by the integration conftest. Email ids are serial, so threads
-  never collide; just growth in the dev DB.
+- The report says psycopg has no `executemany`. It does (`cursor.executemany`). The per-line inserts are fine at
+  this size.
+- The `DRAFT-` numbers come from one global sequence shared by all tenants, so they have gaps for one tenant
+  (for example `DRAFT-0023`, then `DRAFT-0032`). That's fine for a demo ERP. Odoo has its own numbering.
 
-## Open points for later batches
-1. **Crash between "graph paused" and `mark_waiting_review`** (rare): the status stays `running`, so the retry
-   runs the graph again from the start on the same thread. That is safe, because nothing was written before
-   review, but it calls the LLMs again.
-2. **A resume that fails after the review node** (in `write_draft` or `learn`): the status goes back to
-   `waiting_review`, but the thread is no longer at the review interrupt. Then `show` raises "without a review
-   interrupt", and a new approve has nothing to resume. Fix in batch 4, once the writes live in Postgres: check
-   `snapshot.next`, and when the thread is past review, retry with `graph.invoke(None, config)`. That retry is
-   safe because the write is idempotent by `origin`.
-3. **Known limit, as specified:** drafts and synonyms written by `review.py` live in its own in-memory catalogue.
-   Batch 4 moves them to Postgres.
+## Open points
+1. **Batch 5:** LangSmith feedback on the saved `trace_id` ("approved unchanged" or "corrected" per line).
+   Corrected lines become e2e cases.
+2. **Phase 2:** one graph per tenant (the worker is limited to `TENANT_ID` today), and products, customers and
+   past orders in Postgres (the full `DemoErpAdapter`).
+3. **Dev DB:** emails 790 and 791 (fastener fixtures, unknown customer) are still `waiting_review` in tenant 1.
+   Reject them or leave them; they're harmless.

@@ -10,7 +10,7 @@ from uuid import uuid4
 import psycopg
 from langgraph.graph.state import CompiledStateGraph
 
-from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, start
+from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, set_trace_id, start
 from orderdesk.intake.repository import load_email_context
 from orderdesk.jobs.queue import PROCESS_EMAIL, Job, claim, mark_done, mark_failed
 from orderdesk.workflow.state import WorkflowState
@@ -45,13 +45,21 @@ def make_process_email(graph: CompiledStateGraph) -> Handler:
 
         # A retry starts from the original email; review is the only point before any ERP write.
         email = load_email_context(conn, job.tenant_id, job.email_id)
-        run_id = uuid4()
         config = {
             "configurable": {"thread_id": run.thread_id},
-            "run_id": run_id,
             "run_name": "orderdesk_workflow",
             "metadata": {"tenant_id": job.tenant_id, "email_id": job.email_id},
         }
+        snapshot = graph.get_state(config)
+        if any(task.interrupts for task in snapshot.tasks):
+            trace_id = run.trace_id or uuid4()
+            set_trace_id(conn, job.tenant_id, job.email_id, trace_id)
+            mark_waiting_review(conn, job.tenant_id, job.email_id, trace_id)
+            return
+
+        run_id = uuid4()  # a new run, even on a retry: LangSmith run ids must be unique
+        set_trace_id(conn, job.tenant_id, job.email_id, run_id)  # saved first: survives a crash after the pause
+        config["run_id"] = run_id
         result = graph.invoke(WorkflowState(email=email), config)
         if "__interrupt__" in result:
             mark_waiting_review(conn, job.tenant_id, job.email_id, run_id)
@@ -102,12 +110,13 @@ def run_forever(
     worker_name: str,
     poll_seconds: float = 2.0,
     handlers: dict[str, Handler] = HANDLERS,
+    tenant_ids: list[int] | None = None,
 ) -> None:
     """Process jobs until stopped with Ctrl+C. Waits `poll_seconds` when the queue is empty."""
     log.info("worker %s started", worker_name)
     try:
         while True:
-            if not run_one(conn, worker_name, handlers):
+            if not run_one(conn, worker_name, handlers, tenant_ids):
                 time.sleep(poll_seconds)
     except KeyboardInterrupt:
         log.info("worker %s stopped", worker_name)

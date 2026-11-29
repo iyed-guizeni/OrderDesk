@@ -54,8 +54,14 @@ class ErpWriter(Protocol):
 class AliasWriter(Protocol):
     """Remembers a person's approval. Given to the learn node alone."""
 
-    def learn_alias(self, customer_id: int, text: str, code: str) -> AliasOutcome:
+    def learn_alias(self, customer_id: int, text: str, code: str, email_id: int) -> AliasOutcome:
         """A person approved this product for these words; the text is normalised like find_alias's.
         No alias yet -> store it ("learned"). Same code -> nothing ("unchanged").
-        ANOTHER code -> DELETE the alias ("forgotten"): unclear words go back to search, never to a guess."""
+        ANOTHER code -> DELETE the alias ("forgotten"): unclear words go back to search, never to a guess.
+        Idempotent per email: calling again with the same email and words returns the first outcome
+        and changes nothing."""
         ...
+
+
+class SynonymStore(AliasStore, AliasWriter, Protocol):
+    """One synonym adapter used for both alias lookup and learning."""

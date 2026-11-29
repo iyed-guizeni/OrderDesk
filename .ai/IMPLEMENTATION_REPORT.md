@@ -1,61 +1,65 @@
 # Implementation Report
 
 ## 1. Summary
-- Centralized production graph construction in a side-effect-free `workflow.app` module.
-- Added workflow lifecycle persistence and a PostgreSQL-backed LangGraph checkpointer.
-- Wired the worker to run and checkpoint email workflows, with review status persisted across processes.
-- Added the review service and CLI, plus unit and Postgres integration coverage.
+- Added migration 0006 for persisted demo quotations and customer product synonyms.
+- Implemented tenant-scoped PostgreSQL draft and synonym adapters with idempotent writes.
+- Wired Postgres writers into the production worker and review CLI while preserving Studio's memory catalogue.
+- Fixed worker crash recovery around review interruption and review resume recovery after a write failure.
+- Added integration coverage for concurrent drafts, tenant isolation, synonym idempotency and recovery paths.
 
 ## 2. Files
-- `src/orderdesk/workflow/app.py`: creates the production graph and provider chain on demand.
-- `src/orderdesk/workflow/studio.py`: delegates graph construction to the shared builder while keeping Studio's checkpointer unset.
-- `evals/run_e2e.py`: imports the provider chain from `workflow.app`.
-- `evals/run_resolver.py`: imports the provider chain from `workflow.app`.
-- `evals/run_extract.py`: also imports the provider chain from `workflow.app`; it was another actual importer of `studio`.
-- `src/orderdesk/db/migrations/0005_email_workflows.sql`: creates the workflow lifecycle table and tenant/status index.
-- `src/orderdesk/domain/workflow_run.py`: adds the frozen workflow-run model and stable thread-id helper.
-- `src/orderdesk/db/email_workflows.py`: adds tenant-scoped persistence and atomic review claiming.
-- `src/orderdesk/db/checkpointer.py`: opens and initializes the PostgreSQL LangGraph saver.
-- `scripts/migrate.py`: initializes checkpoint tables after application migrations.
-- `pyproject.toml`: adds `langgraph-checkpoint-postgres`.
-- `src/orderdesk/jobs/worker.py`: adds the graph handler, workflow status transitions, configurable `run_forever` handlers, and metadata-only job logs.
-- `scripts/run_workers.py`: builds storage, checkpointer, graph and production handler once at startup.
-- `src/orderdesk/services/__init__.py`: creates the application services package.
-- `src/orderdesk/services/review.py`: adds pending-draft lookup, atomic review submission, and pure CLI change parsing.
-- `scripts/review.py`: adds list/show/approve/reject commands around the review service.
-- `tests/unit/test_graph.py`: verifies importing the app module does not load settings.
-- `tests/unit/test_review_cli.py`: tests merged edits, removal parsing, and invalid input.
-- `tests/integration/test_migrate.py`: verifies migration 0005 is applied.
-- `tests/integration/test_email_workflows.py`: tests workflow-row idempotency, tenant filtering, review claims and updates.
-- `tests/integration/test_worker_graph.py`: tests worker statuses, retry/redelivery, checkpoint hand-off, review outcomes, and recovery after errors.
+- `src/orderdesk/db/migrations/0006_demo_quotations_and_synonyms.sql`: creates quotation, quotation-line and synonym tables.
+- `src/orderdesk/db/demo_quotations.py`: implements tenant-scoped `PostgresDrafts` and idempotent draft retrieval.
+- `src/orderdesk/db/product_synonyms.py`: implements tenant-scoped `PostgresSynonyms` with email-tied learning events.
+- `src/orderdesk/catalogue/ports.py`: adds `SynonymStore` and the email-id-based `AliasWriter` contract.
+- `src/orderdesk/catalogue/memory.py`: adds memory-side per-email alias learning idempotency.
+- `src/orderdesk/workflow/app.py`: accepts optional persistent writer and synonym adapters.
+- `src/orderdesk/workflow/learn.py`: passes the source email id to synonym learning.
+- `src/orderdesk/db/email_workflows.py`: adds saved trace-id updates for crash recovery.
+- `src/orderdesk/jobs/worker.py`: recovers existing review interrupts and supports tenant-filtered foreground workers.
+- `src/orderdesk/services/review.py`: resumes failed post-review work or restores an already-finished decision.
+- `scripts/run_workers.py`: opens one adapter connection and tenant-scoped Postgres adapters at startup.
+- `scripts/review.py`: uses the shared adapters and prints persisted approved quotations.
+- `tests/integration/conftest.py`: cleans batch-4 test rows for test tenants.
+- `tests/integration/test_migrate.py`: expects migration 0006.
+- `tests/unit/test_memory_catalogue.py`: tests memory alias idempotency by source email.
+- `tests/integration/test_demo_quotations.py`: tests draft persistence, concurrency, tenant isolation and retrieval.
+- `tests/integration/test_product_synonyms.py`: tests learning outcomes, reruns, conflicts and tenant isolation.
+- `tests/integration/test_worker_graph.py`: tests crash recovery and recovery after a failed post-review write.
 
 ## 3. Decisions
-- Installed `langgraph-checkpoint-postgres` **3.2.1** and used its `PostgresSaver(conn)` constructor with an autocommit psycopg connection, `dict_row`, and `prepare_threshold=0`.
-- Closed saver connections explicitly in the migration, worker and CLI entry points.
-- Added row-count checks to workflow status updates so a missing or cross-tenant workflow is surfaced instead of silently ignored.
-- The task named two eval scripts that imported `studio`; repository search found a third (`run_extract.py`), so its provider-chain import was moved too.
-- The queue has a unique `(email_id, kind)` job constraint. The redelivery integration test calls `enqueue` and resets the existing completed job to pending to simulate redelivery without weakening that constraint.
-- `parse_changes` lives in `services/review.py` so it can be imported and tested without executing CLI code. Line indexes remain zero-based, matching the workflow's `line_index`.
+- Draft line insertion uses individual parameterised inserts because the psycopg connections used here do not expose `executemany`.
+- `DRAFT` remains the shared prefix imported from `catalogue/memory.py`; PostgreSQL row ids provide the 4-digit-or-more suffix.
+- `mark_finished` clears `trace_id` for non-review workflows, preserving the existing batch-3 expectation that only review workflows need a trace id.
+- Review recovery first checks `snapshot.next`: if work remains, it resumes with `invoke(None)` and ignores a new decision; if the thread ended, it restores the final state directly.
+- Adapter connections are separate from queue and checkpointer connections, with one tenant-bound adapter instance per process.
 
 ## 4. Deviations
-- `run_extract.py` was updated in addition to the two eval scripts named in the task because it also imported `PROVIDER_CHAIN` from `studio`.
-- To keep the changed eval files Ruff-clean, fixed their import ordering and pre-existing line-length/`zip(strict=False)` warnings; these are small adjacent lint corrections.
+- The manual approval for email 790 resulted in `asked_again`, not a stored quotation, because the real extracted lines remained unresolved and the fixture sender was not a known demo customer. This matches the workflow's validation rules; no prompts or fixtures were changed.
 
 ## 5. Tests
-- `venv\\Scripts\\python.exe scripts\\migrate.py`
-  - `applied 0005_email_workflows.sql`
-- `venv\\Scripts\\python.exe scripts\\migrate.py` (second run)
-  - `database is up to date`
-- `venv\\Scripts\\python.exe -m pytest tests/unit -q`
-  - `267 passed in 3.60s`
-- `venv\\Scripts\\python.exe -m pytest tests/integration -q`
-  - `33 passed in 9.21s` (no skips)
-- `venv\\Scripts\\python.exe -m ruff check` on all changed Python files
+- `venv\Scripts\python.exe scripts\migrate.py`
+  - Applied 0006 on the first run.
+  - `database is up to date` on the second run.
+- `venv\Scripts\python.exe -m pytest tests/unit -q`
+  - `268 passed in 3.29s`
+- `venv\Scripts\python.exe -m pytest tests/integration -q`
+  - `42 passed in 11.64s`
+- Touched-file Ruff check
   - `All checks passed!`
 - `git diff --check`
-  - no whitespace errors
-- No `evals/run_*.py` scripts were run.
+  - Passed after removing an extra EOF blank line.
+
+Manual end-to-end output:
+- Ingest: `new: 3  duplicate: 1  rejected: 0`
+- Worker: `processed 3 job(s)`
+- Review list found emails 790 and 791 waiting for review.
+- Email 790 showed an unresolved three-line draft with PO BM-2291 and total 0.00.
+- `approve 790 --reviewer copilot` returned `asked_again` with unresolved-line and unknown-customer errors.
+- A second show retained the waiting draft and printed the review errors.
+- No sender address or sender subject/body data was pasted in this report.
 
 ## 6. Open points
-- As specified for this batch, quotations and learned aliases remain in each process's in-memory `MemoryCatalogue`; the review CLI and worker do not share those writes. Batch 4 should move those adapters to Postgres.
-- No commit was created.
+- The manual fixture run reached review, but unresolved products and the unknown customer prevented approval and persisted-quotation display.
+- Real-provider calls showed timeout and invalid-output fallback activity; this was provider behavior, not a code-test failure.
+- No evaluation scripts were run and no commit was created.

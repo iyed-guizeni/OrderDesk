@@ -14,6 +14,17 @@ from tests.integration.helpers import TEST_TENANTS
 def _clean(connection: psycopg.Connection) -> None:
     # Deleting the emails also deletes their attachments and jobs (ON DELETE CASCADE).
     connection.execute("DELETE FROM emails WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
+    connection.execute(
+        """
+        DELETE FROM demo_quotation_lines
+        WHERE quotation_id IN (
+            SELECT id FROM demo_quotations WHERE tenant_id = ANY(%s)
+        )
+        """,
+        (TEST_TENANTS,),
+    )
+    connection.execute("DELETE FROM demo_quotations WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
+    connection.execute("DELETE FROM product_synonyms WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
 
 
 @pytest.fixture

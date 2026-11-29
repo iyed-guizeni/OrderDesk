@@ -4,6 +4,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from orderdesk.catalogue.memory import MemoryCatalogue
+from orderdesk.catalogue.ports import ErpWriter, SynonymStore
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.resolution import CandidateChoice
@@ -24,6 +25,8 @@ def build_app_graph(
     storage: Storage,
     catalogue: MemoryCatalogue,
     checkpointer: BaseCheckpointSaver | None,
+    writer: ErpWriter | None = None,
+    synonyms: SynonymStore | None = None,
 ) -> CompiledStateGraph:
     """Construct the application graph and its model clients on demand."""
     return build_graph(
@@ -35,8 +38,8 @@ def build_app_graph(
         storage=storage,
         erp=catalogue,
         search=catalogue,
-        aliases=catalogue,
-        writer=catalogue,
-        alias_writer=catalogue,
+        aliases=synonyms if synonyms is not None else catalogue,
+        writer=writer if writer is not None else catalogue,
+        alias_writer=synonyms if synonyms is not None else catalogue,
         checkpointer=checkpointer,
     )

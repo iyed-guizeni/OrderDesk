@@ -52,7 +52,7 @@ def test_draft_never_appears_in_confirmed_orders() -> None:
 def test_learn_alias_is_normalized_and_customer_scoped() -> None:
     catalogue = MemoryCatalogue([])
 
-    outcome = catalogue.learn_alias(2, "Robinet  Profilo NOIR", "PF60376")
+    outcome = catalogue.learn_alias(2, "Robinet  Profilo NOIR", "PF60376", 42)
 
     assert outcome == "learned"
     assert catalogue.find_alias(2, "robinet profilo noir") == "PF60376"
@@ -62,9 +62,21 @@ def test_learn_alias_is_normalized_and_customer_scoped() -> None:
 def test_alias_conflict_forgets_and_learning_outcomes() -> None:
     catalogue = MemoryCatalogue([])
 
-    assert catalogue.learn_alias(2, "robinet noir", "PF60376") == "learned"
-    assert catalogue.learn_alias(2, "robinet noir", "PF60376") == "unchanged"
-    assert catalogue.learn_alias(2, "robinet noir", "PF60375") == "forgotten"
+    assert catalogue.learn_alias(2, "robinet noir", "PF60376", 43) == "learned"
+    assert catalogue.learn_alias(2, "robinet noir", "PF60376", 44) == "unchanged"
+    assert catalogue.learn_alias(2, "robinet noir", "PF60375", 45) == "forgotten"
+    assert catalogue.find_alias(2, "robinet noir") is None
+
+
+def test_learn_alias_rerun_for_same_email_records_no_change() -> None:
+    catalogue = MemoryCatalogue([])
+
+    assert catalogue.learn_alias(2, "robinet noir", "PF60376", 46) == "learned"
+    assert catalogue.learn_alias(2, "robinet noir", "PF60376", 46) == "learned"
+    assert catalogue.find_alias(2, "robinet noir") == "PF60376"
+
+    assert catalogue.learn_alias(2, "robinet noir", "PF60375", 47) == "forgotten"
+    assert catalogue.learn_alias(2, "robinet noir", "PF60375", 47) == "forgotten"
     assert catalogue.find_alias(2, "robinet noir") is None
 
 

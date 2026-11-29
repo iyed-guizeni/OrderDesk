@@ -9,7 +9,10 @@ from langgraph.checkpoint.postgres import PostgresSaver
 
 from orderdesk.catalogue.memory import MemoryCatalogue
 from orderdesk.db.checkpointer import open_checkpointer
+from orderdesk.db.connection import connect
+from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.email_workflows import get as get_workflow
+from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.domain.catalogue import Customer, Product
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductInfo, RequestedDate
@@ -35,9 +38,29 @@ class NoAgent:
         raise AssertionError("the agent must not run in this integration test")
 
 
-class RaisingGraph:
+class RaisingResumeGraph:
+    """The real graph for reading the state, but every invoke raises: a crash during the resume."""
+
+    def __init__(self, graph) -> None:
+        self.graph = graph
+
+    def get_state(self, config):
+        return self.graph.get_state(config)
+
     def invoke(self, *args, **kwargs):
         raise RuntimeError("resume failed")
+
+
+class FailingOnceWriter:
+    def __init__(self, delegate) -> None:
+        self.delegate = delegate
+        self.failed = False
+
+    def create_draft_quotation(self, request):
+        if not self.failed:
+            self.failed = True
+            raise RuntimeError("synthetic draft write failure")
+        return self.delegate.create_draft_quotation(request)
 
 
 class NeverInvokedGraph:
@@ -139,7 +162,7 @@ def test_worker_pauses_new_order_with_trace_and_completes_job(
         _close(saver)
 
 
-def test_worker_finishes_other_label_without_review_trace(
+def test_worker_finishes_other_label_and_keeps_its_trace(
     conn: psycopg.Connection, storage: LocalStorage, database_url: str
 ) -> None:
     email_id, _, saver, _, _, _ = _start_worker_graph(conn, database_url, storage, label="other")
@@ -147,7 +170,7 @@ def test_worker_finishes_other_label_without_review_trace(
         run = get_workflow(conn, TEST_TENANT, email_id)
         assert run is not None
         assert run.status == "finished"
-        assert run.trace_id is None
+        assert isinstance(run.trace_id, UUID)  # every run keeps its trace, not only the reviewed ones
     finally:
         _close(saver)
 
@@ -309,14 +332,226 @@ def test_review_not_waiting_does_not_invoke_graph(conn: psycopg.Connection, stor
     assert graph.calls == 0
 
 
+def test_crash_between_pause_and_status_save_recovers_without_llms(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, _, saver, graph, classifier, extract = _start_worker_graph(conn, database_url, storage)
+    try:
+        first = get_workflow(conn, TEST_TENANT, email_id)
+        assert first is not None and first.trace_id is not None
+        trace_id = first.trace_id
+        conn.execute(
+            "UPDATE email_workflows SET status = 'running' WHERE tenant_id = %s AND email_id = %s",
+            (TEST_TENANT, email_id),
+        )
+        conn.execute(
+            """
+            UPDATE jobs SET status = 'pending', finished_at = NULL, available_at = now()
+            WHERE tenant_id = %s AND email_id = %s
+            """,
+            (TEST_TENANT, email_id),
+        )
+
+        calls_before = (len(classifier.calls), len(extract.calls))
+        run_until_empty(
+            conn,
+            "crash-recovery-worker",
+            {**HANDLERS, PROCESS_EMAIL: make_process_email(graph)},
+            [TEST_TENANT],
+        )
+
+        recovered = get_workflow(conn, TEST_TENANT, email_id)
+        assert recovered is not None and recovered.status == "waiting_review"
+        assert recovered.trace_id == trace_id
+        assert (len(classifier.calls), len(extract.calls)) == calls_before
+    finally:
+        _close(saver)
+
+
+def test_resume_after_write_failure_finishes_earlier_approval(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    adapter_conn = connect(database_url)
+    try:
+        drafts = PostgresDrafts(adapter_conn, TEST_TENANT)
+        failing_drafts = FailingOnceWriter(drafts)
+        synonyms = PostgresSynonyms(adapter_conn, TEST_TENANT)
+        reviewer_graph = build_graph(
+            FakeLLM(EmailClassification(evidence="synthetic order", label="new_order", confidence="high")),
+            FakeLLM(_order_with_product()),
+            FakeLLM(None),
+            NoAgent(),
+            PROFILE,
+            storage,
+            catalogue,
+            catalogue,
+            catalogue,
+            failing_drafts,
+            synonyms,
+            checkpointer=reviewer_saver,
+        )
+
+        with pytest.raises(RuntimeError, match="synthetic draft write failure"):
+            submit_review(
+                reviewer_graph,
+                conn,
+                TEST_TENANT,
+                email_id,
+                {"action": "approve", "reviewer": "integration-reviewer"},
+            )
+        assert get_workflow(conn, TEST_TENANT, email_id).status == "waiting_review"
+
+        result = submit_review(
+            reviewer_graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {"action": "reject", "reviewer": "ignored-reviewer"},
+        )
+        assert result.outcome == "approved"
+        assert result.finished_earlier_decision is True
+
+        run = get_workflow(conn, TEST_TENANT, email_id)
+        assert run is not None and run.erp_quotation_id is not None
+        line_count = conn.execute(
+            """
+            SELECT count(*) FROM demo_quotation_lines
+            WHERE quotation_id IN (
+                SELECT id FROM demo_quotations
+                WHERE tenant_id = %s AND origin = %s
+            )
+            """,
+            (TEST_TENANT, f"OrderDesk {TEST_TENANT}-{email_id}"),
+        ).fetchone()
+        assert line_count == (1,)
+    finally:
+        adapter_conn.close()
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
 def test_resume_error_restores_waiting_status_and_propagates(
     conn: psycopg.Connection, storage: LocalStorage, database_url: str
 ) -> None:
-    email_id, _, saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    email_id, _, saver, graph, _, _ = _start_worker_graph(conn, database_url, storage)
     try:
         with pytest.raises(RuntimeError, match="resume failed"):
-            submit_review(RaisingGraph(), conn, TEST_TENANT, email_id, {"action": "approve"})
+            submit_review(RaisingResumeGraph(graph), conn, TEST_TENANT, email_id, {"action": "approve"})
         run = get_workflow(conn, TEST_TENANT, email_id)
         assert run is not None and run.status == "waiting_review"
     finally:
         _close(saver)
+
+
+# --- The worker and the reviewer share drafts and synonyms through Postgres (batch 4) ---
+
+NAMED_WORDS = "test product"  # matches PRODUCT by search, and is what the learn node stores
+
+
+def _named_order() -> ExtractedOrder:
+    """A named line WITHOUT a code: resolved by search the first time, so a synonym is learned on approval."""
+    return ExtractedOrder(lines=[
+        ExtractedLine(raw_text="1 test product", quantity=1, unit="piece",
+                      product=ProductInfo(kind="named", text=NAMED_WORDS)),
+    ])
+
+
+def _ingest_copy(conn: psycopg.Connection, storage: LocalStorage, n: int) -> int:
+    """Another email from the same sender: the fixture with a new Message-ID (the original would be a duplicate)."""
+    raw = fixture_bytes(FIXTURE_NAME).replace(b"<CAF8x2k3@", f"<copy-{n}-CAF8x2k3@".encode(), 1)
+    result = ingest_email(conn, storage, TEST_TENANT, raw)
+    assert result.email_id is not None
+    return result.email_id
+
+
+def _pg_graph(catalogue, storage, saver, adapter_conn, choose: FakeLLM):
+    """A graph of fakes whose writer and synonyms are NEW Postgres adapter objects (like a new process)."""
+    synonyms = PostgresSynonyms(adapter_conn, TEST_TENANT)
+    return build_graph(
+        FakeLLM(EmailClassification(evidence="synthetic order", label="new_order", confidence="high")),
+        FakeLLM(_named_order()),
+        choose,
+        NoAgent(),
+        PROFILE,
+        storage,
+        catalogue,
+        catalogue,
+        synonyms,
+        PostgresDrafts(adapter_conn, TEST_TENANT),
+        synonyms,
+        checkpointer=saver,
+    )
+
+
+def _work_and_approve(conn, database_url, storage, catalogue, email_id, connections, savers) -> None:
+    """Worker process pauses the email; a separate reviewer process approves it unchanged."""
+    worker_conn, reviewer_conn = connect(database_url), connect(database_url)
+    worker_saver, reviewer_saver = open_checkpointer(database_url), open_checkpointer(database_url)
+    connections += [worker_conn, reviewer_conn]
+    savers += [worker_saver, reviewer_saver]
+
+    worker_graph = _pg_graph(catalogue, storage, worker_saver, worker_conn, FakeLLM(None))
+    run_until_empty(conn, "pg-worker", {**HANDLERS, PROCESS_EMAIL: make_process_email(worker_graph)}, [TEST_TENANT])
+    assert get_workflow(conn, TEST_TENANT, email_id).status == "waiting_review"
+
+    reviewer_graph = _pg_graph(catalogue, storage, reviewer_saver, reviewer_conn, FakeLLM(None))
+    result = submit_review(reviewer_graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+    assert result.outcome == "approved"
+
+
+def test_worker_and_reviewer_share_drafts_and_synonyms_through_postgres(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    catalogue, _ = _catalogue()
+    connections: list[psycopg.Connection] = []
+    savers: list[PostgresSaver] = []
+    try:
+        email_id = _ingest(conn, storage)
+        _work_and_approve(conn, database_url, storage, catalogue, email_id, connections, savers)
+
+        third_conn = connect(database_url)  # a third "process" reads what the reviewer wrote
+        connections.append(third_conn)
+        run = get_workflow(conn, TEST_TENANT, email_id)
+        stored = PostgresDrafts(third_conn, TEST_TENANT).get_quotation(run.erp_quotation_id)
+        assert stored is not None
+        request, state = stored
+        assert state == "draft"
+        assert [(line.code, line.quantity) for line in request.lines] == [(PRODUCT.code, 1.0)]
+        assert PostgresSynonyms(third_conn, TEST_TENANT).find_alias(51, NAMED_WORDS) == PRODUCT.code
+        assert catalogue.draft_quotations == {}  # nothing went to the in-memory catalogue
+    finally:
+        for connection in connections:
+            connection.close()
+        for saver in savers:
+            _close(saver)
+
+
+def test_a_learned_synonym_resolves_the_next_email_without_llm(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    catalogue, _ = _catalogue()
+    connections: list[psycopg.Connection] = []
+    savers: list[PostgresSaver] = []
+    try:
+        first_id = _ingest(conn, storage)
+        _work_and_approve(conn, database_url, storage, catalogue, first_id, connections, savers)
+
+        second_id = _ingest_copy(conn, storage, 2)
+        next_conn, next_saver = connect(database_url), open_checkpointer(database_url)
+        connections.append(next_conn)
+        savers.append(next_saver)
+        choose = FakeLLM(None)
+        graph = _pg_graph(catalogue, storage, next_saver, next_conn, choose)
+        run_until_empty(conn, "pg-worker-2", {**HANDLERS, PROCESS_EMAIL: make_process_email(graph)}, [TEST_TENANT])
+
+        run = get_workflow(conn, TEST_TENANT, second_id)
+        state = graph.get_state({"configurable": {"thread_id": run.thread_id}}).values
+        assert state["resolved_order"].lines[0].method == "alias"
+        assert choose.calls == []
+    finally:
+        for connection in connections:
+            connection.close()
+        for saver in savers:
+            _close(saver)

@@ -5,7 +5,10 @@ import argparse
 from orderdesk.config import load_settings
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
+from orderdesk.db.demo_quotations import PostgresDrafts
+from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.email_workflows import list_waiting_review
+from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.profiles.demo_catalogue import make_demo_catalogue
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
@@ -34,10 +37,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _show_draft(graph, conn, tenant_id: int, email_id: int) -> int:
+def _show_draft(graph, conn, drafts: PostgresDrafts, tenant_id: int, email_id: int) -> int:
+    run = get_workflow(conn, tenant_id, email_id)
+    if run is not None and run.status == "approved" and run.erp_quotation_id is not None:
+        stored = drafts.get_quotation(run.erp_quotation_id)
+        if stored is not None:
+            request, state = stored
+            print(f"Email {email_id} | quotation {run.erp_quotation_id} | state {state}")
+            for position, line in enumerate(request.lines):
+                print(f"  line {position}: {line.code} | qty {line.quantity} | unit price {line.unit_price}")
+            return 0
+
     pending = pending_draft(graph, conn, tenant_id, email_id)
     if pending is None:
-        print(f"Email {email_id} is not waiting for review.")
+        print(f"Email {email_id} has no pending draft; a decision was already given.")
         return 1
     draft, errors = pending
     print(f"Email {email_id} | PO: {draft.po_number or '(none)'} | total: {draft.total:.2f}")
@@ -68,8 +81,11 @@ def main() -> int:
     settings = load_settings()
     storage = LocalStorage(settings.storage_dir)
     checkpointer = open_checkpointer(settings.database_url)
+    adapter_conn = connect(settings.database_url)
     try:
-        graph = build_app_graph(storage, make_demo_catalogue(), checkpointer)
+        drafts = PostgresDrafts(adapter_conn, settings.tenant_id)
+        synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
+        graph = build_app_graph(storage, make_demo_catalogue(), checkpointer, drafts, synonyms)
         with connect(settings.database_url) as conn:
             if args.command == "list":
                 runs = list_waiting_review(conn, settings.tenant_id)
@@ -80,7 +96,7 @@ def main() -> int:
                 return 0
 
             if args.command == "show":
-                return _show_draft(graph, conn, settings.tenant_id, args.email_id)
+                return _show_draft(graph, conn, drafts, settings.tenant_id, args.email_id)
 
             if args.command == "approve":
                 decision = {"action": "approve", "reviewer": args.reviewer, "changes": changes}
@@ -88,6 +104,8 @@ def main() -> int:
                 decision = {"action": "reject", "reviewer": args.reviewer, "comment": args.comment}
 
             result = submit_review(graph, conn, settings.tenant_id, args.email_id, decision)
+            if result.finished_earlier_decision:
+                print("finished the earlier decision; your new answer was not used")
             print(result.outcome)
             for error in result.errors:
                 print(f"  {error}")
@@ -95,6 +113,7 @@ def main() -> int:
                 print(f"Draft quotation: {result.erp_quotation_id}")
             return 0 if result.outcome in {"approved", "rejected"} else 1
     finally:
+        adapter_conn.close()
         checkpointer.conn.close()
 
 

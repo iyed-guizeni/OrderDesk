@@ -32,6 +32,20 @@ def start(conn: psycopg.Connection, tenant_id: int, email_id: int) -> WorkflowRu
     return WorkflowRun.model_validate(dict(zip(WorkflowRun.model_fields, row, strict=True)))
 
 
+def set_trace_id(conn: psycopg.Connection, tenant_id: int, email_id: int, trace_id: UUID) -> None:
+    """Save a workflow trace id while leaving status unchanged."""
+    cursor = conn.execute(
+        """
+        UPDATE email_workflows
+        SET trace_id = %s, updated_at = now()
+        WHERE tenant_id = %s AND email_id = %s
+        """,
+        (trace_id, tenant_id, email_id),
+    )
+    if cursor.rowcount != 1:
+        raise LookupError(f"workflow for email {email_id} not found for tenant {tenant_id}")
+
+
 def mark_waiting_review(conn: psycopg.Connection, tenant_id: int, email_id: int, trace_id: UUID) -> None:
     cursor = conn.execute(
         """
