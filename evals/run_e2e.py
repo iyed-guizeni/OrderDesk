@@ -48,8 +48,8 @@ class NoFiles:
         raise KeyError(key)
 
 
-def load_cases() -> list[dict]:
-    return [json.loads(line) for line in CASES.read_text(encoding="utf-8").splitlines() if line.strip()]
+def load_cases(path: Path = CASES) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def upload_dataset(client: Client, cases: list[dict]) -> str:
@@ -163,6 +163,7 @@ def main() -> None:
     first = f"{PROVIDER_CHAIN[0][0]}:{PROVIDER_CHAIN[0][1]}"
     parser.add_argument("--model", default=first, help="provider:model for every step (no fallback)")
     parser.add_argument("--only", help="comma-separated case ids")
+    parser.add_argument("--cases", type=Path, default=CASES, help="JSONL end-to-end case file")
     args = parser.parse_args()
 
     load_dotenv(Path(__file__).parents[1] / ".env")
@@ -171,7 +172,7 @@ def main() -> None:
     os.environ["RESOLVER_AGENT_TRACING"] = "false"
 
     provider, model = args.model.split(":", 1)
-    cases = load_cases()
+    cases = load_cases(args.cases)
     client = Client()
     dataset = upload_dataset(client, cases)
     only = set(args.only.split(",")) if args.only else None

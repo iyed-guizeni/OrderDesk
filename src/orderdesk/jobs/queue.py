@@ -14,6 +14,7 @@ from datetime import timedelta
 import psycopg
 
 PROCESS_EMAIL = "process_email"
+SEND_FEEDBACK = "send_feedback"
 
 DEFAULT_STALE_AFTER = timedelta(minutes=10)   # a running job older than this is considered abandoned
 DEFAULT_MAX_RUNNING_PER_TENANT = 2            # at most 2 jobs of one company running at once

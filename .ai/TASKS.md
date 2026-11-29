@@ -1,4 +1,4 @@
-# TASKS: production loop, batch 4 (draft quotations and product synonyms in Postgres)
+# TASKS: production loop, batch 5 (review feedback in LangSmith, corrections become eval cases)
 
 > **STATUS: READY TO IMPLEMENT. Copilot, your job is to WRITE the code for Tasks 1–5 now.** Nothing exists
 > yet: that is expected, you are the one creating it. Do not review, do not ask what to do. Implement, run the
@@ -6,327 +6,323 @@
 
 **From:** the lead engineer (Claude Code). **For:** GitHub Copilot Agent, the implementation engineer.
 **Read first:**
-- `docs/PROJECT_CONTEXT.md`: §2.6 (product synonyms), §3.3 (ports), §7.2, §7.4.
-- `.ai/archive/batch-3/REVIEW_REPORT.md`, especially "Open points" 1 and 2.
-- `catalogue/ports.py`, `catalogue/memory.py`, `catalogue/text.py`, `domain/quotation.py`, `checks/order.py`
-  (`to_quotation_request`, `aliases_to_learn`), `workflow/write_draft.py`, `workflow/learn.py`,
-  `workflow/app.py`, `workflow/graph.py`, `db/email_workflows.py`, `jobs/worker.py`, `services/review.py`,
-  `scripts/run_workers.py`, `scripts/review.py`, `tests/integration/conftest.py`,
-  `tests/integration/test_worker_graph.py`.
+- `docs/PROJECT_CONTEXT.md`: §3.4 (error layers), §3.5 "Privacy / data minimisation", Tech-stack row
+  "Observability", §7.4.
+- `.ai/archive/batch-4/REVIEW_REPORT.md`.
+- `jobs/worker.py`, `jobs/queue.py`, `services/review.py`, `db/email_workflows.py`, `workflow/resolve_agent.py`
+  (`agent_tracing`, the `contextvars.Context().run` trick), `domain/draft.py`, `domain/review.py`,
+  `domain/resolution.py`, `domain/email.py`, `checks/order.py` (`apply_decision`), `intake/repository.py`,
+  `evals/e2e/ondyna.jsonl` (the case format), `evals/run_e2e.py`, `scripts/run_workers.py`, `scripts/review.py`.
 
 **When done:** write `.ai/IMPLEMENTATION_REPORT.md` (format at the end). **Do not commit.**
 
-**The database is needed.** Docker Desktop must be running with `docker compose up -d app-db` (port 5434). Then:
-`venv\Scripts\python scripts\migrate.py`, then `venv\Scripts\python -m pytest tests/integration -q`. Today it
-reports 33 passed. If the database is unreachable, the integration tests **skip**. A skip is not a pass: say so in
-the report.
+**The database is needed.** Docker Desktop running, `docker compose up -d app-db` (port 5434), then
+`venv\Scripts\python scripts\migrate.py` and `venv\Scripts\python -m pytest tests/integration -q`. Today: 44
+passed. A skip is not a pass: say so in the report.
 
-**Formatting:** format only the lines you change. Do not run `ruff format` on whole files that you only touch.
+**Formatting:** format only the lines you change. **Never print or paste API keys**, and never print `.env`.
 
 ## Context
 
-The worker and `scripts/review.py` are two processes. Each one builds its own `MemoryCatalogue`, so a draft
-quotation or a synonym written by `review.py` is lost when it exits. Only its id survives, in `email_workflows`.
-Also, the "same origin → same draft" check and the "forget on conflict" rule only work inside one process.
+Batches 3–4 save one `trace_id` per email (`email_workflows.trace_id`) and pass it as the LangGraph `run_id`.
+Two problems block the feedback loop today:
 
-This batch moves the two **write sides** to Postgres:
-1. **`demo_quotations`**: the write side of the demo ERP (an `ErpWriter`). Idempotent in the database, by
-   `UNIQUE (tenant_id, origin)`.
-2. **`product_synonyms`**: an `AliasStore` + `AliasWriter`. Every learn call is recorded with the email it came
-   from, so **re-running the same email changes nothing** (the batch-2 open point).
+1. **The workflow run is not traced at all.** `.env` has `LANGSMITH_TRACING=false`; only the resolver agent is
+   traced (`RESOLVER_AGENT_TRACING=true`), as separate traces. So the trace that `trace_id` names **does not exist**
+   in LangSmith.
+2. Turning on `LANGSMITH_TRACING` globally would send the **whole state** (sender address, storage keys, customer
+   name) to LangSmith, against our data-minimisation rule.
 
-**Not in this batch:** products, customers and past orders stay in `MemoryCatalogue` (the full `DemoErpAdapter`
-is phase 2). Studio keeps the in-memory catalogue (no database needed for `langgraph dev`).
+This batch:
+1. traces **workflow runs only**, through a **redacting** LangSmith client (Task 1);
+2. turns each review into a stored **outcome** ("approved unchanged" / "corrected" / "rejected", plus what changed
+   per line and which resolve step had proposed it) (Task 2);
+3. sends it as **LangSmith feedback on the saved trace**, through the job queue, so a LangSmith outage never blocks
+   or loses a review (Task 3);
+4. exports **corrected orders as candidate e2e eval cases**, for a person to curate (Task 4).
 
-**Tenant scoping, decided by the lead:** each Postgres adapter is built **for one tenant**
-(`PostgresDrafts(conn, tenant_id)`), as the `ErpPort` docstring already says ("one instance per tenant"). The
-worker and `review.py` build them for `settings.tenant_id`, and the worker **claims only that tenant's jobs**.
-One graph per tenant (or a tenant-aware factory) comes with the sandboxes in phase 2/3.
+```
+worker: graph.invoke (traced, redacted, run_id = trace_id) ─► pause
+review.py approve ─► resume ─► review_outcomes row + feedback job   (one transaction)
+worker: send_feedback job ─► LangSmith create_feedback(run_id = trace_id)
+scripts/export_corrections.py ─► evals/e2e/candidates.jsonl ─► a person moves good cases into ondyna.jsonl
+```
 
 ---
 
-## Task 1: migration `0006_demo_quotations_and_synonyms.sql`
+## Task 1: trace workflow runs through a redacting client
 
-**File:** new `src/orderdesk/db/migrations/0006_demo_quotations_and_synonyms.sql`. Never edit 0001–0005.
+**Files:** new `src/orderdesk/tracing.py`; `jobs/worker.py`; `services/review.py`; `workflow/resolve_agent.py`;
+`scripts/run_workers.py`; `scripts/review.py`; `.env.example`.
+
+### 1a. `tracing.py`
+
+```python
+REDACTED = "[redacted]"
+SENSITIVE_KEYS = {"sender", "from_address", "reply_to", "to", "cc", "message_id", "in_reply_to", "references",
+                  "storage_key", "sha256"}
+EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+def workflow_tracing_enabled() -> bool:
+    """WORKFLOW_TRACING=true. Read at call time (after .env is loaded)."""
+
+def redact(data: Any) -> Any:
+    """What LangSmith may keep of a run's inputs/outputs."""
+
+def make_tracing_client() -> langsmith.Client:
+    """A LangSmith client whose hide_inputs and hide_outputs are redact."""
+
+@contextmanager
+def workflow_trace(client: langsmith.Client | None) -> Iterator[None]:
+    """tracing_context(enabled=True, client=client) when client is not None, otherwise a no-op."""
+```
+
+`redact` rules. It's a pure function, recursive, and never mutates its input:
+1. First turn Pydantic models into JSON data (`model_dump(mode="json")`), recursively, so it works on the raw
+   state objects LangGraph hands to the tracer.
+2. A dict key in `SENSITIVE_KEYS` → its value becomes `REDACTED`.
+3. A dict under the key `"customer"` → keep only `{"id": …}` (the name goes).
+4. Every string, anywhere (including LLM prompt text) → email addresses replaced by `REDACTED`.
+5. Everything else is kept. The email body and the LLM prompts stay: they are what makes a trace useful, and the
+   project uses synthetic data only (§0).
+
+### 1b. Use it
+
+- `make_process_email(graph, tracing_client: langsmith.Client | None = None)`: wrap `graph.invoke(...)` in
+  `workflow_trace(tracing_client)`. Keep `run_id = trace_id` in the config: that is what makes the trace's id
+  our `trace_id`.
+- `submit_review(..., tracing_client=None)`: wrap the resume (and the `invoke(None)` recovery) in
+  `workflow_trace`. Add `"metadata": {"tenant_id": …, "email_id": …, "trace_id": str(run.trace_id)}` and
+  `"run_name": "orderdesk_review"` to the resume config, so trace B can be found from trace A.
+- `scripts/run_workers.py` and `scripts/review.py`: build
+  `tracing_client = make_tracing_client() if workflow_tracing_enabled() else None` **once at start**, pass it in.
+  In `finally`, when it is not None, call `langchain_core.tracers.langchain.wait_for_all_tracers()`; otherwise a
+  `--once` run or the CLI can exit before the traces are uploaded.
+- `.env.example`: add `WORKFLOW_TRACING=false` with a one-line comment. Don't touch `.env`; the lead sets it.
+
+### 1c. The resolver agent inside a traced workflow
+
+`resolve_agent.py` runs the agent lines in a fresh `contextvars.Context()` when `RESOLVER_AGENT_TRACING=true`, so
+each line becomes its own trace. Inside a traced workflow, the agent runs must instead **nest under the workflow
+trace**. Change the condition to: fresh context only if agent tracing is on **and** there is no current trace
+(`langsmith.run_helpers.get_current_run_tree() is None`). Verify in a unit test that, inside a traced parent, the
+agent line's run has that parent. A `@traceable` parent built with a fake client is enough; don't call the real
+LangSmith API.
+
+**Tests** (unit, new `tests/unit/test_tracing.py`):
+1. `redact` on a real `WorkflowState` (with an `EmailContext`, attachments and a `ResolvedOrder` with a customer):
+   - no sender address, storage key or customer name is left **anywhere** in `json.dumps(redact(...))`;
+   - `email_id`, the body text and product codes are still there.
+2. An address inside a free-text string (a prompt) is replaced.
+3. `redact` doesn't mutate its input.
+4. `workflow_trace(None)` doesn't enable tracing (`langsmith.utils.tracing_is_enabled()` stays False).
+5. `make_tracing_client()` returns a client whose hide-inputs hook is `redact`. Build it with a dummy key from
+   `monkeypatch.setenv`; no network.
+
+---
+
+## Task 2: the review outcome, stored with the decision
+
+**Files:** new `src/orderdesk/domain/review_outcome.py`; new `src/orderdesk/checks/review_outcome.py`; migration
+`0007_review_outcomes.sql`; new `src/orderdesk/db/review_outcomes.py`; `services/review.py`.
+
+### 2a. Model and pure function
+
+```python
+LineChangeKind = Literal["unchanged", "filled", "code_changed", "quantity_changed", "code_and_quantity_changed",
+                         "removed"]
+
+class LineOutcome(BaseModel):            # frozen, extra="forbid"
+    line_index: int
+    kind: LineChangeKind
+    proposed_code: str | None            # None: the workflow proposed nothing (unresolved line)
+    final_code: str | None               # None: removed
+    proposed_quantity: float | None
+    final_quantity: float | None
+    proposed_by: Method | None           # which resolve step proposed it: alias, exact_code, search, llm_choice, agent
+
+class ReviewOutcome(BaseModel):          # frozen, extra="forbid"
+    outcome: Literal["approved_unchanged", "corrected", "rejected"]
+    po_number: str | None
+    lines: list[LineOutcome]             # one per DRAFT line, in order (empty for rejected)
+```
+
+`checks/review_outcome.py`:
+```python
+def review_outcome(draft: DraftOrder, approved: DraftOrder | None, resolved: ResolvedOrder | None,
+                   decision: ReviewDecision) -> ReviewOutcome
+```
+- `decision.action == "reject"` → `rejected`, `lines=[]`, `po_number` from the draft.
+- Otherwise, for each draft line, find the approved line with the same `line_index`:
+  - no approved line → `removed`;
+  - draft had no product, approved has one → `filled`;
+  - compare codes with `code_key` and quantities exactly → `unchanged`, `code_changed`, `quantity_changed` or
+    `code_and_quantity_changed`.
+- `proposed_by`: from `resolved.lines[line_index].method` when that line is `resolved`, else None.
+- `approved_unchanged` only if **every** line is `unchanged`; otherwise `corrected`.
+- **No client wording in the outcome** (no `raw_text`, no evidence): codes, quantities and methods only. It goes to
+  LangSmith.
+
+### 2b. Migration `0007_review_outcomes.sql` and repository
 
 ```sql
-CREATE TABLE IF NOT EXISTS demo_quotations (
-    id           BIGSERIAL    PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS review_outcomes (
+    email_id     BIGINT       PRIMARY KEY REFERENCES emails (id) ON DELETE CASCADE,
     tenant_id    INT          NOT NULL,
-    origin       TEXT         NOT NULL,
-    customer_id  INT          NOT NULL,
-    client_ref   TEXT,
-    state        TEXT         NOT NULL DEFAULT 'draft' CHECK (state IN ('draft')),
-    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    UNIQUE (tenant_id, origin)
+    trace_id     UUID,
+    outcome      TEXT         NOT NULL CHECK (outcome IN ('approved_unchanged', 'corrected', 'rejected')),
+    reviewer     TEXT         NOT NULL,
+    po_number    TEXT,
+    lines        JSONB        NOT NULL,
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
-
-CREATE TABLE IF NOT EXISTS demo_quotation_lines (
-    quotation_id  BIGINT   NOT NULL REFERENCES demo_quotations (id) ON DELETE CASCADE,
-    position      INT      NOT NULL,
-    code          TEXT     NOT NULL,
-    quantity      NUMERIC  NOT NULL CHECK (quantity > 0),
-    unit_price    NUMERIC,
-    PRIMARY KEY (quotation_id, position)
-);
-
--- The current synonyms: one product per (tenant, customer, normalised words).
-CREATE TABLE IF NOT EXISTS product_synonyms (
-    tenant_id     INT          NOT NULL,
-    customer_id   INT          NOT NULL,
-    text_norm     TEXT         NOT NULL,
-    product_code  TEXT         NOT NULL,
-    times_used    INT          NOT NULL DEFAULT 1,
-    last_used     TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, customer_id, text_norm)
-);
-
--- One row per learn call: which email taught what, and the outcome. Makes a re-run of the same email a no-op.
-CREATE TABLE IF NOT EXISTS product_synonym_events (
-    tenant_id     INT          NOT NULL,
-    email_id      BIGINT       NOT NULL REFERENCES emails (id) ON DELETE CASCADE,
-    customer_id   INT          NOT NULL,
-    text_norm     TEXT         NOT NULL,
-    product_code  TEXT         NOT NULL,
-    outcome       TEXT         NOT NULL CHECK (outcome IN ('learned', 'unchanged', 'forgotten')),
-    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, email_id, customer_id, text_norm)
-);
+CREATE INDEX IF NOT EXISTS review_outcomes_tenant_outcome_idx ON review_outcomes (tenant_id, outcome);
 ```
 
-- `product_synonym_events` cascades with the email, so the test cleanup already removes it.
-- `demo_quotations` and `product_synonyms` don't reference emails. **Add their test-tenant rows to `_clean` in
-  `tests/integration/conftest.py`** (`DELETE … WHERE tenant_id = ANY(%s)`).
+`db/review_outcomes.py`: `record(conn, tenant_id, email_id, trace_id, reviewer, outcome: ReviewOutcome)`
+(`ON CONFLICT (email_id) DO NOTHING`: the first decision wins), `get(conn, tenant_id, email_id) -> StoredOutcome | None`,
+`list_corrected(conn, tenant_id) -> list[StoredOutcome]` (oldest first). `StoredOutcome` = the `ReviewOutcome`
+plus email_id, trace_id, reviewer and created_at. Every query filters by `tenant_id`.
 
-**Tests:** extend `tests/integration/test_migrate.py` to expect `0006_demo_quotations_and_synonyms`.
+### 2c. `submit_review` records it
+
+When the final result is `approved` or `rejected`, including the `finished_earlier_decision` paths, build the
+outcome from the **final state** (`draft_order`, `approved_order`, `resolved_order`, `review_decision`), then do in
+**one transaction** (`with conn.transaction():`):
+1. `review_outcomes.record(...)` (reviewer: `review_decision.reviewer` from the state, i.e. the decision that was
+   really applied);
+2. `email_workflows.finish_review(...)`, as today;
+3. `enqueue(conn, tenant_id, email_id, kind=SEND_FEEDBACK)`. Add `SEND_FEEDBACK = "send_feedback"` to
+   `jobs/queue.py`. The `UNIQUE (email_id, kind)` keeps it at one job per email.
+
+If the transaction fails, nothing is half-written, and the existing `except` restores `waiting_review` only for
+errors raised by `graph.invoke`. An error **after** a successful resume must not reset the status to
+`waiting_review`. Put the try/except around the invoke only, and say in the report how you did it.
+
+**Tests:**
+- Unit (new `tests/unit/test_review_outcome.py`): one test per kind (`unchanged`, `filled`, `code_changed`,
+  `quantity_changed`, `code_and_quantity_changed`, `removed`); `approved_unchanged` versus `corrected`; `rejected`;
+  `proposed_by` taken from the resolution; codes compared with `code_key` (`pf 60375` = `PF60375`).
+- Integration (add to `tests/integration/test_worker_graph.py`):
+  - approve with a quantity change → a `corrected` row whose `trace_id` equals `email_workflows.trace_id`, and
+    one pending `send_feedback` job;
+  - approve unchanged → `approved_unchanged`;
+  - reject → `rejected`;
+  - the `finished_earlier_decision` path records the earlier decision's reviewer, not the new one.
 
 ---
 
-## Task 2: the Postgres draft writer (`ErpWriter`)
+## Task 3: send the outcome as LangSmith feedback, through the job queue
 
-**File:** new `src/orderdesk/db/demo_quotations.py`.
+**Files:** new `src/orderdesk/feedback.py`; `jobs/worker.py`; `scripts/run_workers.py`.
 
 ```python
-DRAFT_PREFIX = "DRAFT"   # import it from catalogue/memory.py, don't redefine it
+class FeedbackSender(Protocol):
+    def send(self, *, trace_id: UUID, key: str, score: float | None, value: dict | str | None,
+             comment: str | None, feedback_id: UUID) -> None: ...
 
-class PostgresDrafts:
-    """The write side of the demo ERP, for ONE tenant. Implements ErpWriter."""
-    def __init__(self, conn: psycopg.Connection, tenant_id: int) -> None: ...
+class LangSmithFeedback:      # wraps langsmith.Client.create_feedback(run_id=trace_id, ...)
+    ...
 
-    def create_draft_quotation(self, request: QuotationRequest) -> str:
-        """Same contract as ErpWriter: idempotent by origin. Returns 'DRAFT-0042' (the row id, 4 digits min)."""
+def feedback_items(stored: StoredOutcome) -> list[dict]: ...       # pure: what we send
 
-    def get_quotation(self, quotation_id: str) -> tuple[QuotationRequest, str] | None:
-        """The stored request and its state, for this tenant only. For review.py `show` and the tests."""
+def make_send_feedback(sender: FeedbackSender | None) -> Handler: ...
 ```
 
-1. **Guard:** the request's origin must be `orderdesk_origin(self.tenant_id, <some email id>)`, i.e. start with
-   `f"{ORIGIN_PREFIX} {self.tenant_id}-"`. Otherwise raise `ValueError`. A request for another tenant must never be
-   written by this adapter.
-2. **One transaction** (`with conn.transaction():`) for the header and its lines:
-   ```sql
-   INSERT INTO demo_quotations (tenant_id, origin, customer_id, client_ref) VALUES (...)
-   ON CONFLICT (tenant_id, origin) DO NOTHING RETURNING id
-   ```
-   - A row returned → insert the lines (position = index in `request.lines`), return the new id.
-   - No row → `SELECT id … WHERE tenant_id = %s AND origin = %s`, return that id, **insert no lines**.
-3. Two processes writing the same origin at once get the same id, and only one set of lines exists. The
-   `UNIQUE` constraint does the work: no Python-side locking.
-4. `get_quotation` parses `DRAFT-0042` back to `42`. A malformed id returns `None`. It filters by `tenant_id`.
-5. `NUMERIC` comes back as `Decimal`: convert to `float` when you build the `QuotationLine`s.
+`feedback_items`:
+- Key `review_outcome`:
+  - `score`: 1 for `approved_unchanged`, 0 for `corrected`, None for `rejected` (a rejection is often a business
+    reason, not a model mistake);
+  - `value`: the outcome string;
+  - `comment`: e.g. `"2 of 3 lines changed"`.
+- Key `line_changes`, **only for `corrected`**: `value = {"lines": [LineOutcome dumps, changed lines only]}`,
+  `score` = the share of lines unchanged.
+- **Never** send the reviewer's name or the review comment (free text, may quote the client).
+- `feedback_id = uuid5(trace_id, key)`: deterministic, so a retried job doesn't create a second feedback.
+  `LangSmithFeedback.send` treats a "conflict / already exists" error from LangSmith as success. Find the exception
+  class in `langsmith.utils` (e.g. `LangSmithConflictError`); don't catch `Exception`.
 
-**Tests** (integration, new `tests/integration/test_demo_quotations.py`; create the emails through `ingest_email`
-or use any origin built with `orderdesk_origin(TEST_TENANT, n)`):
-1. A write returns `DRAFT-…`, and `get_quotation` gives back the same request (lines in order, prices).
-2. **Two writes with the same origin, from two adapters on two connections,** return the same id, and
-   `demo_quotation_lines` holds the lines once.
-3. A request whose origin is for `OTHER_TENANT` raises `ValueError`, and nothing is written.
-4. `get_quotation` from an `OTHER_TENANT` adapter returns `None` for a `TEST_TENANT` quotation.
-5. Two different origins get two different ids.
+`make_send_feedback(sender)`'s handler:
+1. `stored = review_outcomes.get(conn, job.tenant_id, job.email_id)`; missing → raise `LookupError`, so the queue
+   retries and then fails visibly.
+2. `sender is None` (tracing off) or `stored.trace_id is None` → log "feedback skipped" with tenant/email ids,
+   return. The job is done.
+3. Otherwise send every item. Any other error propagates, and the queue retries with its backoff.
+
+`scripts/run_workers.py`: `handlers = {**HANDLERS, PROCESS_EMAIL: …, SEND_FEEDBACK: make_send_feedback(sender)}`,
+with `sender = LangSmithFeedback(tracing_client)` when tracing is on, else None.
+
+**Tests:**
+- Unit (new `tests/unit/test_feedback.py`): `feedback_items` for each outcome; there is no reviewer and no comment
+  text anywhere in the items; `feedback_id` is stable for the same trace and key; the handler skips without a
+  sender or without a trace (using a `FakeFeedback` that records calls).
+- Integration: approve with a correction, then run the worker with `FakeFeedback`:
+  - the `send_feedback` job is `done`;
+  - FakeFeedback got `review_outcome` and `line_changes` with `trace_id` equal to the saved one;
+  - running the job again (reset it to pending) sends the same `feedback_id`s.
 
 ---
 
-## Task 3: the Postgres synonyms (`AliasStore` + `AliasWriter`), learning tied to an email
+## Task 4: corrections become candidate eval cases
 
-### 3a. Change the `AliasWriter` port: the learn call names its source email
-
-```python
-def learn_alias(self, customer_id: int, text: str, code: str, email_id: int) -> AliasOutcome:
-    """… existing contract …
-    Idempotent per email: calling it again with the same email and words returns the outcome recorded the
-    first time and changes nothing."""
-```
-
-- Update `catalogue/ports.py` (keep the full docstring, add the sentence above).
-- Update `MemoryCatalogue.learn_alias` to take `email_id` and give the **same** per-email idempotency, with a
-  small dict `(email_id, customer_id, normalised text) -> outcome`. Fakes and the memory adapter must keep the
-  same contract as the Postgres one.
-- Update `workflow/learn.py`: pass `state.email.email_id`.
-- Update every caller and test (`tests/unit/test_memory_catalogue.py`, `tests/unit/test_learn.py`, …).
-
-### 3b. `src/orderdesk/db/product_synonyms.py`
+**Files:** new `src/orderdesk/evals_export.py` (pure builder); new `scripts/export_corrections.py`.
 
 ```python
-class PostgresSynonyms:
-    """Product synonyms for ONE tenant. Implements AliasStore and AliasWriter."""
-    def __init__(self, conn: psycopg.Connection, tenant_id: int) -> None: ...
-    def find_alias(self, customer_id: int, text: str) -> str | None: ...
-    def learn_alias(self, customer_id: int, text: str, code: str, email_id: int) -> AliasOutcome: ...
+def eval_case(stored: StoredOutcome, email: EmailContext) -> dict:
+    """One e2e case in evals/e2e/ondyna.jsonl's format, built from a corrected review."""
 ```
+- `id`: `f"review-{email.email_id}"`; `difficulty`: `"from_review"`.
+- `note`: what the person changed, codes and kinds only, e.g. `"line 1: PF60375 -> PF60376 (proposed by search)"`.
+- `email`: `sender`, `sent_at` (ISO), `subject`, `body`, `is_reply`, exactly the keys the existing cases use.
+- `expected`: `{"label": "new_order", "po_number": stored.po_number, "lines": [{"code": final_code}, …]}` for the
+  lines that weren't removed, in order. Copy any other key the existing cases always have.
 
-- **Normalise** with `catalogue.text.normalize`, exactly like `MemoryCatalogue`. An empty normalised text:
-  `find_alias` returns None, `learn_alias` raises `ValueError`.
-- `find_alias`: `SELECT product_code … WHERE tenant_id AND customer_id AND text_norm`. Read only: it doesn't
-  bump `times_used` (that happens on learn).
-- `learn_alias`, all in **one transaction**:
-  1. Look for an event `(tenant_id, email_id, customer_id, text_norm)`. Found → return its `outcome`. Nothing
-     else changes.
-  2. The email must belong to this tenant: if `SELECT 1 FROM emails WHERE id = %s AND tenant_id = %s` finds
-     nothing, raise `LookupError`.
-  3. Lock and read the current synonym: `SELECT product_code … FOR UPDATE`.
-     - none → `INSERT` it, outcome `learned`;
-     - same code → `UPDATE times_used = times_used + 1, last_used = now()`, outcome `unchanged`;
-     - another code → `DELETE` it, outcome `forgotten`.
-  4. Insert the event with the outcome. Return the outcome.
-- Two processes learning for the same words at once: the first one creates the row; use
-  `INSERT … ON CONFLICT DO NOTHING` and, if it inserted nothing, read again with `FOR UPDATE` and apply the
-  "same / other code" rule. Keep it simple; one retry of the read is enough.
+`scripts/export_corrections.py`: for `settings.tenant_id`, `list_corrected(...)` →
+`load_email_context(...)` → `eval_case(...)` → write `evals/e2e/candidates.jsonl` (overwrite; one JSON per line,
+`ensure_ascii=False`). Print how many cases were written. **Never** write into `ondyna.jsonl`: a person reads the
+candidates and moves the good ones by hand. The eval set must stay curated.
 
-**Tests** (integration, new `tests/integration/test_product_synonyms.py`; the emails must exist: ingest fixtures):
-1. learn → `learned`, and `find_alias` finds it, including with different case and accents
-   (`"Colonne Thermostatique"` vs `"colonne thermostatique"`).
-2. A second email, same words, same code → `unchanged`, `times_used == 2`.
-3. A third email, same words, **another** code → `forgotten`, and `find_alias` returns None.
-4. **Re-run, the key test:** after step 3, call `learn_alias` again with the **third email** and the same
-   arguments → returns `forgotten` again, and the synonym is **still absent** (it is not learned again).
-5. The same re-run idea after `learned`: the same email twice gives `times_used == 1`.
-6. `OTHER_TENANT`'s adapter does not see `TEST_TENANT`'s synonyms, and refuses a `TEST_TENANT` email
-   (`LookupError`).
-7. Unit, in `tests/unit/test_memory_catalogue.py`: the memory adapter's re-run of the same email gives the
-   recorded outcome.
+- Add `evals/e2e/candidates.jsonl` to `.gitignore`. It's generated, and it holds whatever the reviewer saw.
+- Check that `evals/run_e2e.py` can read a candidate file. If it has a fixed `CASES` path, add `--cases PATH`
+  (default unchanged). **Don't run the eval.**
+
+**Tests:**
+- Unit (new `tests/unit/test_evals_export.py`): `eval_case` gives the expected keys and lines (removed lines are
+  left out); the note has no client wording (no `raw_text`); the result round-trips through `json.dumps`.
+- Integration: one corrected review → the script's main function writes one case whose `expected.lines` are the
+  approved codes. Point it at a tmp path through a parameter; don't write into the repo during tests.
 
 ---
 
-## Task 4: wire the Postgres adapters into the worker and `review.py`
+## Task 5: manual check
 
-### 4a. `workflow/app.py`
-
-```python
-def build_app_graph(
-    storage: Storage,
-    catalogue: MemoryCatalogue,
-    checkpointer: BaseCheckpointSaver | None,
-    writer: ErpWriter | None = None,           # None -> the catalogue (Studio)
-    synonyms: SynonymStore | None = None,      # None -> the catalogue (Studio)
-) -> CompiledStateGraph:
-```
-
-- `SynonymStore` is a small Protocol in `catalogue/ports.py`, `class SynonymStore(AliasStore, AliasWriter,
-  Protocol)`, so one object can be passed for both `aliases` and `alias_writer`. **The resolve ladder must read
-  the same synonyms that the learn node writes.** Pass `synonyms` as both `aliases` and `alias_writer` to
-  `build_graph`.
-- Studio does not change (it passes neither).
-
-### 4b. One adapter connection per process, opened at start
-
-- Use the existing `connect()`; no new helper. The worker and `review.py` open **one extra connection** at start
-  for the adapters (`adapter_conn`), separate from the queue connection and the checkpointer's, and close it in
-  `finally`.
-- `scripts/run_workers.py`:
-  ```python
-  drafts = PostgresDrafts(adapter_conn, settings.tenant_id)
-  synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
-  graph = build_app_graph(storage, make_demo_catalogue(), checkpointer, drafts, synonyms)
-  ```
-  and pass `tenant_ids=[settings.tenant_id]` to `run_until_empty` **and** `run_forever`. `run_forever` gets the
-  `tenant_ids: list[int] | None = None` parameter, passed on to `run_one`.
-- `scripts/review.py`: the same adapters. `show` also prints, when the run is `approved`, the stored quotation
-  (`get_quotation`): its id, lines and state. Today it only shows a waiting draft.
-
-### 4c. Fix batch-3 open point 1: a crash between "graph paused" and `mark_waiting_review`
-
-In `make_process_email`:
-1. Generate `run_id` and **save it before** invoking: new repository function
-   `email_workflows.set_trace_id(conn, tenant_id, email_id, trace_id)` (status stays `running`).
-2. Before invoking, read `graph.get_state(config)`. If the thread **already has a pending interrupt** (the
-   earlier run paused but the status was never saved), call `mark_waiting_review` with the **saved**
-   `run.trace_id` and return. Do not invoke the graph again: no LLM call.
-3. Otherwise invoke as today.
-
-**Tests** (add to `tests/integration/test_worker_graph.py`):
-- Simulate the crash: run the worker, then `UPDATE email_workflows SET status = 'running'` for that email, reset
-  the job to pending, run again. The FakeLLMs are **not called again**; the status is `waiting_review` and the
-  `trace_id` is the first run's.
-
-### 4d. Fix batch-3 open point 2: a resume that failed after the review node
-
-In `services/review.py`, `submit_review`, after a successful claim:
-1. Read `snapshot = graph.get_state(config)`.
-2. **Pending review interrupt** → resume with `Command(resume=decision)`, as today.
-3. **No interrupt, but `snapshot.next` is not empty** (the decision was already applied, then `write_draft` or
-   `learn` failed) → `graph.invoke(None, config)` to finish the remaining nodes. **The new decision is ignored**:
-   the earlier one was already validated and stored in the state. Set `ReviewResult.finished_earlier_decision =
-   True` (new field, default False) and return `approved` or `rejected` from the final state, as today.
-   This is safe only because the write is now idempotent in Postgres (Task 2) and learn is idempotent per email
-   (Task 3).
-4. **No interrupt and nothing next** (the thread already ended) → put the status back to its real final value
-   (`approved` with `erp_quotation_id` from the state, or `rejected`) and return that outcome.
-- `pending_draft`: return None (instead of raising) when there is no review interrupt. `scripts/review.py show`
-  then prints "a decision was already given; run approve or reject to finish it" when the status is
-  `waiting_review` but there is no draft to show.
-- `scripts/review.py approve/reject`: when `finished_earlier_decision` is True, print
-  "finished the earlier decision; your new answer was not used".
-
-**Tests** (add to `tests/integration/test_worker_graph.py`, graph made of fakes + the Postgres adapters):
-1. **The worker and the reviewer share the writes:** pause with one graph, approve from a second graph built on
-   **new** `PostgresDrafts`/`PostgresSynonyms` objects and a new connection. The quotation is readable with a
-   **third** adapter object (`get_quotation`), and the synonym too (`find_alias`).
-2. **The synonym is used next time:** a second email with the same wording from the same customer resolves at
-   the alias step (`method == "alias"`) with no choose-LLM or agent call. Use a `named` line without
-   `code_as_written` so a synonym is learned on the first email.
-3. **Resume failed after review:** a writer whose first `create_draft_quotation` raises, then works (a small
-   wrapper around `PostgresDrafts`). The first `submit_review` raises, the status goes back to
-   `waiting_review`. The second `submit_review` (even with `reject`) gives `approved` with
-   `finished_earlier_decision=True`, and exactly **one** quotation exists for that origin.
-
----
-
-## Task 5: a manual end-to-end check (the lead will also run it)
-
-No code beyond what's above. Run it and paste the output in the report. **Don't paste sender addresses.**
-
+Run it and paste the summaries (no addresses, no keys):
 ```powershell
 venv\Scripts\python scripts\migrate.py
-venv\Scripts\python scripts\ingest_folder.py tests\fixtures\emails
-venv\Scripts\python scripts\run_workers.py --once
-venv\Scripts\python scripts\review.py list
-venv\Scripts\python scripts\review.py show <id>
-venv\Scripts\python scripts\review.py approve <id> --reviewer copilot
-venv\Scripts\python scripts\review.py show <id>                         # now prints the stored quotation
+venv\Scripts\python -m pytest tests/unit -q
+venv\Scripts\python -m pytest tests/integration -q
 ```
-
-- This calls the real LLMs (free tiers). If every provider fails, say so in the report; that is not a code
-  failure. Do not change prompts.
-- If no fixture email reaches review (for example, the sender is not a demo customer), write that in the report
-  instead of inventing data.
+**Leave `WORKFLOW_TRACING` off** in `.env`. The lead does the live LangSmith check (a traced run, a review with a
+correction, then the feedback visible on the trace, with no sender in the trace).
 
 ---
 
 ## Acceptance criteria (the lead checks each one)
 
-- [ ] `venv\Scripts\python -m pytest tests/unit -q` passes: the 267 earlier tests plus the new ones.
-- [ ] `venv\Scripts\python -m pytest tests/integration -q` passes **with the database up**: the 33 earlier tests
-      plus the new ones. No skips.
-- [ ] `scripts/migrate.py` applies 0006, and a second run changes nothing.
-- [ ] `ruff check` is clean on the touched files, with no reformatting of untouched lines.
-- [ ] The same origin written twice, from two processes, gives **one** quotation and one set of lines.
-- [ ] Re-running learn for the same email changes nothing, including after `forgotten`.
-- [ ] The worker and the reviewer share drafts and synonyms through Postgres; a learned synonym is used by the
-      next email.
-- [ ] Batch-3 open points 1 and 2 are fixed and tested.
-- [ ] Every query filters by `tenant_id`; an adapter never writes or reads another tenant's rows.
-- [ ] No SQL outside `db/` modules. No sender, subject, body or client wording in logs.
-- [ ] Studio still builds (`from orderdesk.workflow.studio import make_graph`).
+- [ ] Unit tests: the 269 earlier plus the new ones pass. Integration tests: the 44 earlier plus the new ones pass,
+      with no skips.
+- [ ] Migrate applies 0007; a second run changes nothing. Ruff is clean on touched files.
+- [ ] With `WORKFLOW_TRACING=true`, a worker run creates **one** LangSmith trace whose id equals
+      `email_workflows.trace_id`. The agent runs nest inside it. There is no sender address, storage key or
+      customer name in its inputs or outputs.
+- [ ] With it off, nothing is sent to LangSmith, and the feedback job is done as "skipped".
+- [ ] Each approve or reject writes one `review_outcomes` row and one `send_feedback` job in **one transaction**;
+      the first decision wins.
+- [ ] Feedback lands on the saved trace: `review_outcome`, plus `line_changes` when corrected. A retried job never
+      duplicates it. There's no reviewer name and no comment text in it.
+- [ ] A LangSmith error never blocks or undoes a review: it only retries the feedback job.
+- [ ] `export_corrections.py` writes `evals/e2e/candidates.jsonl` in the e2e format; `ondyna.jsonl` is untouched.
+- [ ] No SQL outside `db/`; every query filters by `tenant_id`; no client wording in logs or feedback.
 
 ## `.ai/IMPLEMENTATION_REPORT.md` format
 
@@ -339,9 +335,10 @@ venv\Scripts\python scripts\review.py show <id>                         # now pr
 
 ---
 
-## Later batches (for context only, do not build)
+## Later (for context only, do not build)
 
-- **Batch 5:** LangSmith feedback on the saved `trace_id`: "approved unchanged" or "corrected" per line, and the
-  corrected lines become e2e eval cases.
-- **Phase 2:** the full `DemoErpAdapter` (products, customers, past orders in Postgres), sandbox templates, and
-  one graph per tenant.
+- **Phase 1 leftovers:** the drafted reply to the client and its Send / Discard interrupt.
+- **Phase 2:** the full `DemoErpAdapter` (products, customers, past orders in Postgres), sandbox templates, one
+  graph per tenant.
+- **Metrics:** the human correction rate per resolve step (`proposed_by`), straight from `review_outcomes`, for
+  the README and the demo.

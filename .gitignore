@@ -209,6 +209,8 @@ tempCodeRunnerFile.py
 # Ruff stuff:
 .ruff_cache/
 
+evals/e2e/candidates.jsonl
+
 # PyPI configuration file
 .pypirc
 docs/

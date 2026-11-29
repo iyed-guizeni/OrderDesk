@@ -9,10 +9,12 @@ from uuid import uuid4
 
 import psycopg
 from langgraph.graph.state import CompiledStateGraph
+from langsmith import Client
 
 from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, set_trace_id, start
 from orderdesk.intake.repository import load_email_context
 from orderdesk.jobs.queue import PROCESS_EMAIL, Job, claim, mark_done, mark_failed
+from orderdesk.tracing import workflow_trace
 from orderdesk.workflow.state import WorkflowState
 
 log = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ def process_email(conn: psycopg.Connection, job: Job) -> None:
 HANDLERS: dict[str, Handler] = {PROCESS_EMAIL: process_email}
 
 
-def make_process_email(graph: CompiledStateGraph) -> Handler:
+def make_process_email(graph: CompiledStateGraph, tracing_client: Client | None = None) -> Handler:
     """Build the production job handler around the graph constructed at worker startup."""
 
     def handle(conn: psycopg.Connection, job: Job) -> None:
@@ -60,7 +62,9 @@ def make_process_email(graph: CompiledStateGraph) -> Handler:
         run_id = uuid4()  # a new run, even on a retry: LangSmith run ids must be unique
         set_trace_id(conn, job.tenant_id, job.email_id, run_id)  # saved first: survives a crash after the pause
         config["run_id"] = run_id
-        result = graph.invoke(WorkflowState(email=email), config)
+        config["metadata"] = {"tenant_id": job.tenant_id, "email_id": job.email_id, "trace_id": str(run_id)}
+        with workflow_trace(tracing_client):
+            result = graph.invoke(WorkflowState(email=email), config)
         if "__interrupt__" in result:
             mark_waiting_review(conn, job.tenant_id, job.email_id, run_id)
         else:

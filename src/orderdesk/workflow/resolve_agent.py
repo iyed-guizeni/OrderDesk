@@ -10,6 +10,7 @@ from typing import Literal
 
 from langgraph.graph import END
 from langsmith import traceable, tracing_context
+from langsmith.run_helpers import get_current_run_tree
 
 from orderdesk.agents.resolver_agent import MAX_MODEL_CALLS, run_resolver_agent
 from orderdesk.agents.resolver_checks import check_proposal
@@ -95,9 +96,10 @@ def make_resolve_agent_node(
                     for r in order.lines
                 ]
 
-        # Agent-only tracing: a fresh context, so each line is its own trace and not an orphan child of the
-        # (untraced) workflow run. Otherwise the agent runs nest under the workflow's trace as usual.
-        lines = contextvars.Context().run(run_lines) if agent_tracing() else run_lines()
+        # Agent-only tracing: a fresh context only when this is not already inside a workflow trace.
+        agent_enabled = agent_tracing()
+        needs_fresh_context = agent_enabled is True and get_current_run_tree() is None
+        lines = contextvars.Context().run(run_lines) if needs_fresh_context else run_lines()
         return {"resolved_order": order.model_copy(update={"lines": lines})}
 
     return resolve_agent

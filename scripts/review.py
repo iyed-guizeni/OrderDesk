@@ -2,6 +2,8 @@
 
 import argparse
 
+from langchain_core.tracers.langchain import wait_for_all_tracers
+
 from orderdesk.config import load_settings
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
@@ -12,6 +14,7 @@ from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.profiles.demo_catalogue import make_demo_catalogue
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
+from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
 from orderdesk.workflow.app import build_app_graph
 
 
@@ -82,6 +85,7 @@ def main() -> int:
     storage = LocalStorage(settings.storage_dir)
     checkpointer = open_checkpointer(settings.database_url)
     adapter_conn = connect(settings.database_url)
+    tracing_client = make_tracing_client() if workflow_tracing_enabled() else None
     try:
         drafts = PostgresDrafts(adapter_conn, settings.tenant_id)
         synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
@@ -103,7 +107,7 @@ def main() -> int:
             else:
                 decision = {"action": "reject", "reviewer": args.reviewer, "comment": args.comment}
 
-            result = submit_review(graph, conn, settings.tenant_id, args.email_id, decision)
+            result = submit_review(graph, conn, settings.tenant_id, args.email_id, decision, tracing_client)
             if result.finished_earlier_decision:
                 print("finished the earlier decision; your new answer was not used")
             print(result.outcome)
@@ -115,6 +119,8 @@ def main() -> int:
     finally:
         adapter_conn.close()
         checkpointer.conn.close()
+        if tracing_client is not None:
+            wait_for_all_tracers()
 
 
 if __name__ == "__main__":

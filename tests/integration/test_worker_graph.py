@@ -1,6 +1,8 @@
 """Integration tests for the Postgres checkpoint, graph worker and review hand-off."""
 
+import json
 from datetime import date
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -8,6 +10,7 @@ import pytest
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from orderdesk.catalogue.memory import MemoryCatalogue
+from orderdesk.db import review_outcomes
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_quotations import PostgresDrafts
@@ -16,9 +19,11 @@ from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.domain.catalogue import Customer, Product
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductInfo, RequestedDate
+from orderdesk.evals_export import write_candidates
+from orderdesk.feedback import make_send_feedback
 from orderdesk.intake.parser import parse_email
 from orderdesk.intake.service import ingest_email
-from orderdesk.jobs.queue import PROCESS_EMAIL, enqueue
+from orderdesk.jobs.queue import PROCESS_EMAIL, SEND_FEEDBACK, Job, enqueue
 from orderdesk.jobs.worker import HANDLERS, make_process_email, run_until_empty
 from orderdesk.services.review import pending_draft, submit_review
 from orderdesk.storage import LocalStorage
@@ -49,6 +54,14 @@ class RaisingResumeGraph:
 
     def invoke(self, *args, **kwargs):
         raise RuntimeError("resume failed")
+
+
+class FakeFeedback:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def send(self, **kwargs) -> None:
+        self.calls.append(kwargs)
 
 
 class FailingOnceWriter:
@@ -264,6 +277,69 @@ def test_postgres_checkpoint_resumes_from_a_second_graph(
         _close(reviewer_saver)
 
 
+def test_review_outcome_and_feedback_job_are_saved(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str, tmp_path: Path
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        result = submit_review(
+            reviewer_graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {
+                "action": "approve",
+                "reviewer": "integration-reviewer",
+                "changes": [{"line_index": 0, "quantity": 3}],
+            },
+        )
+        assert result.outcome == "approved"
+
+        stored = review_outcomes.get(conn, TEST_TENANT, email_id)
+        assert stored is not None
+        assert stored.outcome == "corrected"
+        assert stored.lines[0].kind == "quantity_changed"
+        assert stored.trace_id == get_workflow(conn, TEST_TENANT, email_id).trace_id
+        assert conn.execute(
+            "SELECT kind, status FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = %s",
+            (TEST_TENANT, email_id, SEND_FEEDBACK),
+        ).fetchone() == (SEND_FEEDBACK, "pending")
+
+        fake = FakeFeedback()
+        handler = make_send_feedback(fake)
+        job = conn.execute(
+            "SELECT id, attempts FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = %s",
+            (TEST_TENANT, email_id, SEND_FEEDBACK),
+        ).fetchone()
+        handler(conn, Job(job[0], TEST_TENANT, email_id, SEND_FEEDBACK, job[1]))
+        assert [call["key"] for call in fake.calls] == ["review_outcome", "line_changes"]
+        assert all(call["trace_id"] == stored.trace_id for call in fake.calls)
+
+        first_ids = [call["feedback_id"] for call in fake.calls]
+        fake.calls.clear()
+        handler(conn, Job(job[0], TEST_TENANT, email_id, SEND_FEEDBACK, job[1] + 1))  # a retried job
+        assert [call["feedback_id"] for call in fake.calls] == first_ids
+
+        target = tmp_path / "candidates.jsonl"
+        assert write_candidates(conn, TEST_TENANT, target) == 1
+        case = json.loads(target.read_text(encoding="utf-8"))
+        assert case["id"] == f"review-{email_id}"
+        assert case["expected"]["lines"] == [{"code": stored.lines[0].final_code}]
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def _feedback_job_status(conn: psycopg.Connection, email_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = %s",
+        (TEST_TENANT, email_id, SEND_FEEDBACK),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def test_reject_does_not_write_a_quotation(
     conn: psycopg.Connection, storage: LocalStorage, database_url: str
 ) -> None:
@@ -280,6 +356,9 @@ def test_reject_does_not_write_a_quotation(
         assert updated is not None and updated.status == "rejected"
         assert updated.erp_quotation_id is None
         assert catalogue.draft_quotations == {}
+        stored = review_outcomes.get(conn, TEST_TENANT, email_id)
+        assert stored is not None and stored.outcome == "rejected" and stored.lines == []
+        assert _feedback_job_status(conn, email_id) == "pending"
     finally:
         _close(worker_saver)
         _close(reviewer_saver)
@@ -412,6 +491,9 @@ def test_resume_after_write_failure_finishes_earlier_approval(
         )
         assert result.outcome == "approved"
         assert result.finished_earlier_decision is True
+        stored = review_outcomes.get(conn, TEST_TENANT, email_id)
+        assert stored is not None and stored.outcome == "approved_unchanged"
+        assert stored.reviewer == "integration-reviewer"  # the earlier decision's reviewer, not "ignored-reviewer"
 
         run = get_workflow(conn, TEST_TENANT, email_id)
         assert run is not None and run.erp_quotation_id is not None

@@ -1,65 +1,58 @@
 # Implementation Report
 
 ## 1. Summary
-- Added migration 0006 for persisted demo quotations and customer product synonyms.
-- Implemented tenant-scoped PostgreSQL draft and synonym adapters with idempotent writes.
-- Wired Postgres writers into the production worker and review CLI while preserving Studio's memory catalogue.
-- Fixed worker crash recovery around review interruption and review resume recovery after a write failure.
-- Added integration coverage for concurrent drafts, tenant isolation, synonym idempotency and recovery paths.
+- Added redacted workflow tracing and nested resolver-agent tracing support.
+- Stored approve/reject outcomes and feedback jobs atomically in PostgreSQL.
+- Added LangSmith feedback delivery through the job queue with deterministic feedback ids.
+- Added curated correction export to a generated candidate JSONL file.
+- Added unit and integration coverage for redaction, outcome classification, feedback and tracing configuration.
 
 ## 2. Files
-- `src/orderdesk/db/migrations/0006_demo_quotations_and_synonyms.sql`: creates quotation, quotation-line and synonym tables.
-- `src/orderdesk/db/demo_quotations.py`: implements tenant-scoped `PostgresDrafts` and idempotent draft retrieval.
-- `src/orderdesk/db/product_synonyms.py`: implements tenant-scoped `PostgresSynonyms` with email-tied learning events.
-- `src/orderdesk/catalogue/ports.py`: adds `SynonymStore` and the email-id-based `AliasWriter` contract.
-- `src/orderdesk/catalogue/memory.py`: adds memory-side per-email alias learning idempotency.
-- `src/orderdesk/workflow/app.py`: accepts optional persistent writer and synonym adapters.
-- `src/orderdesk/workflow/learn.py`: passes the source email id to synonym learning.
-- `src/orderdesk/db/email_workflows.py`: adds saved trace-id updates for crash recovery.
-- `src/orderdesk/jobs/worker.py`: recovers existing review interrupts and supports tenant-filtered foreground workers.
-- `src/orderdesk/services/review.py`: resumes failed post-review work or restores an already-finished decision.
-- `scripts/run_workers.py`: opens one adapter connection and tenant-scoped Postgres adapters at startup.
-- `scripts/review.py`: uses the shared adapters and prints persisted approved quotations.
-- `tests/integration/conftest.py`: cleans batch-4 test rows for test tenants.
-- `tests/integration/test_migrate.py`: expects migration 0006.
-- `tests/unit/test_memory_catalogue.py`: tests memory alias idempotency by source email.
-- `tests/integration/test_demo_quotations.py`: tests draft persistence, concurrency, tenant isolation and retrieval.
-- `tests/integration/test_product_synonyms.py`: tests learning outcomes, reruns, conflicts and tenant isolation.
-- `tests/integration/test_worker_graph.py`: tests crash recovery and recovery after a failed post-review write.
+- `src/orderdesk/tracing.py`: redaction, tracing client and workflow trace context helpers.
+- `src/orderdesk/jobs/worker.py`, `src/orderdesk/services/review.py`: trace worker and resume runs with redacted clients.
+- `src/orderdesk/workflow/resolve_agent.py`: nests agent runs under an existing workflow trace.
+- `.env.example`: adds `WORKFLOW_TRACING=false`.
+- `src/orderdesk/domain/review_outcome.py`: review and line-change outcome Pydantic models.
+- `src/orderdesk/checks/review_outcome.py`: pure draft-versus-approved outcome builder.
+- `src/orderdesk/db/migrations/0007_review_outcomes.sql`: review outcome table and tenant index.
+- `src/orderdesk/db/review_outcomes.py`: tenant-scoped outcome storage and corrected listing.
+- `src/orderdesk/jobs/queue.py`: adds `SEND_FEEDBACK`.
+- `src/orderdesk/feedback.py`: LangSmith feedback items, deterministic ids and feedback queue handler.
+- `scripts/run_workers.py`, `scripts/review.py`: create tracing clients and register feedback handling.
+- `src/orderdesk/evals_export.py`, `scripts/export_corrections.py`: build and write corrected e2e candidates.
+- `evals/run_e2e.py`: adds `--cases PATH` with the curated file as the default.
+- `.gitignore`: ignores generated candidate cases.
+- `tests/unit/test_tracing.py`, `test_review_outcome.py`, `test_feedback.py`, `test_evals_export.py`: batch 5 unit coverage.
+- `tests/integration/test_migrate.py`, `tests/integration/test_worker_graph.py`: migration and outcome/feedback integration coverage.
 
 ## 3. Decisions
-- Draft line insertion uses individual parameterised inserts because the psycopg connections used here do not expose `executemany`.
-- `DRAFT` remains the shared prefix imported from `catalogue/memory.py`; PostgreSQL row ids provide the 4-digit-or-more suffix.
-- `mark_finished` clears `trace_id` for non-review workflows, preserving the existing batch-3 expectation that only review workflows need a trace id.
-- Review recovery first checks `snapshot.next`: if work remains, it resumes with `invoke(None)` and ignores a new decision; if the thread ended, it restores the final state directly.
-- Adapter connections are separate from queue and checkpointer connections, with one tenant-bound adapter instance per process.
+- Redaction converts Pydantic values through `model_dump(mode="json")`, recursively replaces sensitive keys and email addresses, and keeps customer ids only.
+- LangSmith clients use `hide_inputs=redact` and `hide_outputs=redact`; tracing remains opt-in through `WORKFLOW_TRACING=true`.
+- Review outcomes are flattened in `StoredOutcome` so `outcome` is directly `approved_unchanged`, `corrected`, or `rejected`.
+- Feedback uses `trace_id` plus deterministic `feedback_id = uuid5(trace_id, key)`; LangSmith conflicts are treated as success.
+- Post-resume database work is separate from the invoke try/except: invoke failures restore `waiting_review`, but outcome/queue transaction failures do not undo a successful resume.
+- Candidate export contains only codes, change kinds and resolution methods, never raw line text or reviewer comments.
 
 ## 4. Deviations
-- The manual approval for email 790 resulted in `asked_again`, not a stored quotation, because the real extracted lines remained unresolved and the fixture sender was not a known demo customer. This matches the workflow's validation rules; no prompts or fixtures were changed.
+- Added a focused integration test to the existing worker graph suite for persisted outcome, feedback job and feedback calls.
+- No live LangSmith API call was made; tracing behavior was verified through unit and integration code paths without evaluation scripts.
 
 ## 5. Tests
 - `venv\Scripts\python.exe scripts\migrate.py`
-  - Applied 0006 on the first run.
+  - Applied 0007 on the first run.
   - `database is up to date` on the second run.
 - `venv\Scripts\python.exe -m pytest tests/unit -q`
-  - `268 passed in 3.29s`
+  - `286 passed in 3.00s`
 - `venv\Scripts\python.exe -m pytest tests/integration -q`
-  - `42 passed in 11.64s`
+  - `45 passed in 15.60s`
 - Touched-file Ruff check
   - `All checks passed!`
 - `git diff --check`
-  - Passed after removing an extra EOF blank line.
-
-Manual end-to-end output:
-- Ingest: `new: 3  duplicate: 1  rejected: 0`
-- Worker: `processed 3 job(s)`
-- Review list found emails 790 and 791 waiting for review.
-- Email 790 showed an unresolved three-line draft with PO BM-2291 and total 0.00.
-- `approve 790 --reviewer copilot` returned `asked_again` with unresolved-line and unknown-customer errors.
-- A second show retained the waiting draft and printed the review errors.
-- No sender address or sender subject/body data was pasted in this report.
+  - Passed.
+- No `evals/run_*.py` script was run.
 
 ## 6. Open points
-- The manual fixture run reached review, but unresolved products and the unknown customer prevented approval and persisted-quotation display.
-- Real-provider calls showed timeout and invalid-output fallback activity; this was provider behavior, not a code-test failure.
-- No evaluation scripts were run and no commit was created.
+- Live LangSmith upload and feedback visibility require `WORKFLOW_TRACING=true` and valid provider credentials in a lead-run environment.
+- The export script and candidate file should be exercised manually after a corrected review; `ondyna.jsonl` remains unchanged.
+- `.env` was not modified; it remains under the lead's control.
+- No commit was created.
