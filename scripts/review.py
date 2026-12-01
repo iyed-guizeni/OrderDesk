@@ -1,10 +1,12 @@
 """List, inspect and submit decisions for workflows waiting on human review."""
 
 import argparse
+from pathlib import Path
 
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
 from orderdesk.config import load_settings
+from orderdesk.db import client_replies
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_quotations import PostgresDrafts
@@ -12,6 +14,7 @@ from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.email_workflows import list_waiting_review
 from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.profiles.demo_catalogue import make_demo_catalogue
+from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
 from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
@@ -37,6 +40,22 @@ def _parser() -> argparse.ArgumentParser:
     reject.add_argument("email_id", type=int)
     reject.add_argument("--reviewer", required=True)
     reject.add_argument("--comment")
+    reject.add_argument("--reason", required=True, choices=["duplicate", "not_an_order", "cannot_fulfil", "other"])
+    reject.add_argument("--notify", "--no-notify", action=argparse.BooleanOptionalAction, default=None, dest="notify")
+
+    commands.add_parser("replies", help="list replies waiting for send or discard")
+
+    reply_show = commands.add_parser("reply-show", help="show a reply draft or sent text")
+    reply_show.add_argument("email_id", type=int)
+
+    send = commands.add_parser("send", help="send a waiting reply")
+    send.add_argument("email_id", type=int)
+    send.add_argument("--reviewer", required=True)
+    send.add_argument("--text-file", type=Path)
+
+    discard = commands.add_parser("discard", help="discard a waiting reply")
+    discard.add_argument("email_id", type=int)
+    discard.add_argument("--reviewer", required=True)
     return parser
 
 
@@ -71,6 +90,21 @@ def _show_draft(graph, conn, drafts: PostgresDrafts, tenant_id: int, email_id: i
     return 0
 
 
+def _show_reply(conn, tenant_id: int, email_id: int) -> int:
+    reply = client_replies.get(conn, tenant_id, email_id)
+    if reply is None:
+        print(f"Email {email_id} has no reply.")
+        return 1
+    print(
+        f"Email {email_id} | {reply.kind} | {reply.language} | "
+        f"drafted by {reply.drafted_by} | status {reply.status}"
+    )
+    print(f"Subject: {reply.subject}")
+    print()
+    print(reply.final_body if reply.status == "sent" and reply.final_body is not None else reply.draft_body)
+    return 0
+
+
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
@@ -102,10 +136,47 @@ def main() -> int:
             if args.command == "show":
                 return _show_draft(graph, conn, drafts, settings.tenant_id, args.email_id)
 
+            if args.command == "replies":
+                replies = client_replies.list_waiting(conn, settings.tenant_id)
+                if not replies:
+                    print("No replies are waiting.")
+                for reply in replies:
+                    print(
+                        f"email {reply.email_id} | {reply.kind} | {reply.language} | "
+                        f"drafted by {reply.drafted_by} | since {reply.created_at}"
+                    )
+                return 0
+
+            if args.command == "reply-show":
+                return _show_reply(conn, settings.tenant_id, args.email_id)
+
+            if args.command in {"send", "discard"}:
+                if args.command == "send":
+                    decision = {"action": "send", "reviewer": args.reviewer}
+                    if args.text_file is not None:
+                        try:
+                            decision["text"] = args.text_file.read_text(encoding="utf-8").rstrip("\n")
+                        except OSError as error:
+                            parser.error(str(error))
+                else:
+                    decision = {"action": "discard", "reviewer": args.reviewer}
+                result = submit_reply(graph, conn, settings.tenant_id, args.email_id, decision, tracing_client)
+                print(result.outcome)
+                for error in result.errors:
+                    print(f"  {error}")
+                return 0 if result.outcome in {"sent", "discarded"} else 1
+
             if args.command == "approve":
                 decision = {"action": "approve", "reviewer": args.reviewer, "changes": changes}
             else:
-                decision = {"action": "reject", "reviewer": args.reviewer, "comment": args.comment}
+                decision = {
+                    "action": "reject",
+                    "reviewer": args.reviewer,
+                    "comment": args.comment,
+                    "reason": args.reason,
+                }
+                if args.notify is not None:
+                    decision["notify_client"] = args.notify
 
             result = submit_review(graph, conn, settings.tenant_id, args.email_id, decision, tracing_client)
             if result.finished_earlier_decision:
@@ -115,6 +186,8 @@ def main() -> int:
                 print(f"  {error}")
             if result.erp_quotation_id is not None:
                 print(f"Draft quotation: {result.erp_quotation_id}")
+            if result.reply_waiting:
+                print(f"reply waiting: scripts/review.py reply-show {args.email_id}")
             return 0 if result.outcome in {"approved", "rejected"} else 1
     finally:
         adapter_conn.close()

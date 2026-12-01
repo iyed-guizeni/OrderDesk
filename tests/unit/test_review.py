@@ -87,7 +87,10 @@ def test_reject_sets_no_approved_order() -> None:
     config = {"configurable": {"thread_id": "review-reject"}}
 
     graph.invoke({"email": make_email(sender=KNOWN_EMAIL)}, config)
-    resumed = graph.invoke(Command(resume={"action": "reject", "reviewer": "manager-1"}), config)
+    resumed = graph.invoke(
+        Command(resume={"action": "reject", "reviewer": "manager-1", "reason": "other"}),
+        config,
+    )
 
     assert resumed["approved_order"] is None
 
@@ -271,7 +274,11 @@ def test_blocked_draft_cannot_be_approved_but_can_be_rejected() -> None:
     assert approved is None
     assert "SO-2291" in errors[0]
 
-    approved, errors = apply_decision(draft, ReviewDecision(action="reject", reviewer="manager"), CATALOGUE)
+    approved, errors = apply_decision(
+        draft,
+        ReviewDecision(action="reject", reviewer="manager", reason="other"),
+        CATALOGUE,
+    )
     assert approved is None
     assert errors == []
 
@@ -349,7 +356,10 @@ def test_reject_writes_nothing_and_learns_nothing() -> None:
     config = {"configurable": {"thread_id": "review-reject-write"}}
 
     graph.invoke({"email": make_email(sender=KNOWN_EMAIL)}, config)
-    resumed = graph.invoke(Command(resume={"action": "reject", "reviewer": "manager-1"}), config)
+    resumed = graph.invoke(
+        Command(resume={"action": "reject", "reviewer": "manager-1", "reason": "other"}),
+        config,
+    )
 
     assert catalogue.draft_quotations == {}
     assert resumed.get("learned_aliases", 0) == 0

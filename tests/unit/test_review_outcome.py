@@ -65,11 +65,26 @@ def test_unchanged_and_corrected_and_rejected() -> None:
         _resolved(),
         ReviewDecision(action="approve", reviewer="r"),
     )
-    rejected = review_outcome(_draft(), None, _resolved(), ReviewDecision(action="reject", reviewer="r"))
+    rejected = review_outcome(
+        _draft(),
+        None,
+        _resolved(),
+        ReviewDecision(action="reject", reviewer="r", reason="other"),
+    )
     assert unchanged.outcome == "approved_unchanged"
     assert corrected.outcome == "corrected"
     assert rejected.outcome == "rejected"
     assert rejected.lines == []
+
+
+def test_reject_keeps_the_reason() -> None:
+    outcome = review_outcome(
+        _draft(),
+        None,
+        _resolved(),
+        ReviewDecision(action="reject", reviewer="r", reason="cannot_fulfil"),
+    )
+    assert outcome.reject_reason == "cannot_fulfil"
 
 
 def test_code_key_and_resolution_method() -> None:

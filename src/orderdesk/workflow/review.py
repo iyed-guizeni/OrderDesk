@@ -20,7 +20,7 @@ def make_review_node(erp: ErpPort) -> Callable[[WorkflowState], dict]:
 
         errors: list[str] = []
         while True:
-            answer = interrupt({"draft": draft.model_dump(mode="json"), "errors": errors})
+            answer = interrupt({"kind": "review", "draft": draft.model_dump(mode="json"), "errors": errors})
             try:
                 decision = ReviewDecision.model_validate(answer)
             except ValidationError as exc:

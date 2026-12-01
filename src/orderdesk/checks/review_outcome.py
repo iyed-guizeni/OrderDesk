@@ -12,7 +12,12 @@ def review_outcome(
     decision: ReviewDecision,
 ) -> ReviewOutcome:
     if decision.action == "reject":
-        return ReviewOutcome(outcome="rejected", po_number=draft.po_number, lines=[])
+        return ReviewOutcome(
+            outcome="rejected",
+            po_number=draft.po_number,
+            lines=[],
+            reject_reason=decision.reason,
+        )
 
     approved_lines = {line.line_index: line for line in approved.lines} if approved is not None else {}
     resolution_by_index = {line.line_index: line for line in resolved.lines} if resolved is not None else {}

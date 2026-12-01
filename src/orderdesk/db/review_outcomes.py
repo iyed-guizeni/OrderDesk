@@ -23,8 +23,9 @@ def record(
 ) -> None:
     conn.execute(
         """
-        INSERT INTO review_outcomes (email_id, tenant_id, trace_id, outcome, reviewer, po_number, lines)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO review_outcomes
+            (email_id, tenant_id, trace_id, outcome, reviewer, po_number, lines, reject_reason)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (email_id) DO NOTHING
         """,
         (
@@ -35,12 +36,13 @@ def record(
             reviewer,
             outcome.po_number,
             psycopg.types.json.Jsonb(outcome.model_dump(mode="json")["lines"]),
+            outcome.reject_reason,
         ),
     )
 
 
 def _stored(row: tuple) -> StoredOutcome:
-    email_id, trace_id, reviewer, created_at, po_number, lines, outcome = row
+    email_id, trace_id, reviewer, created_at, po_number, lines, outcome, reject_reason = row
     return StoredOutcome(
         email_id=email_id,
         trace_id=trace_id,
@@ -49,13 +51,14 @@ def _stored(row: tuple) -> StoredOutcome:
         outcome=outcome,
         po_number=po_number,
         lines=lines,
+        reject_reason=reject_reason,
     )
 
 
 def get(conn: psycopg.Connection, tenant_id: int, email_id: int) -> StoredOutcome | None:
     row = conn.execute(
         """
-        SELECT email_id, trace_id, reviewer, created_at, po_number, lines, outcome
+        SELECT email_id, trace_id, reviewer, created_at, po_number, lines, outcome, reject_reason
         FROM review_outcomes
         WHERE tenant_id = %s AND email_id = %s
         """,
@@ -67,7 +70,7 @@ def get(conn: psycopg.Connection, tenant_id: int, email_id: int) -> StoredOutcom
 def list_corrected(conn: psycopg.Connection, tenant_id: int) -> list[StoredOutcome]:
     rows = conn.execute(
         """
-        SELECT email_id, trace_id, reviewer, created_at, po_number, lines, outcome
+        SELECT email_id, trace_id, reviewer, created_at, po_number, lines, outcome, reject_reason
         FROM review_outcomes
         WHERE tenant_id = %s AND outcome = 'corrected'
         ORDER BY created_at, email_id

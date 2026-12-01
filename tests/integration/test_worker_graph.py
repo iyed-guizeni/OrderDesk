@@ -8,12 +8,14 @@ from uuid import UUID
 import psycopg
 import pytest
 from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.types import Command
 
 from orderdesk.catalogue.memory import MemoryCatalogue
-from orderdesk.db import review_outcomes
+from orderdesk.db import client_replies, review_outcomes
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_quotations import PostgresDrafts
+from orderdesk.db.email_workflows import claim_for_review
 from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.domain.catalogue import Customer, Product
@@ -25,7 +27,8 @@ from orderdesk.intake.parser import parse_email
 from orderdesk.intake.service import ingest_email
 from orderdesk.jobs.queue import PROCESS_EMAIL, SEND_FEEDBACK, Job, enqueue
 from orderdesk.jobs.worker import HANDLERS, make_process_email, run_until_empty
-from orderdesk.services.review import pending_draft, submit_review
+from orderdesk.services.reply import submit_reply
+from orderdesk.services.review import pending_draft, pending_interrupt, submit_review
 from orderdesk.storage import LocalStorage
 from orderdesk.workflow.graph import build_graph
 from tests.fakes import FakeLLM
@@ -348,7 +351,11 @@ def test_reject_does_not_write_a_quotation(
     try:
         reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
         result = submit_review(
-            reviewer_graph, conn, TEST_TENANT, email_id, {"action": "reject", "reviewer": "integration-reviewer"}
+            reviewer_graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {"action": "reject", "reviewer": "integration-reviewer", "reason": "other"},
         )
         updated = get_workflow(conn, TEST_TENANT, email_id)
 
@@ -487,7 +494,7 @@ def test_resume_after_write_failure_finishes_earlier_approval(
             conn,
             TEST_TENANT,
             email_id,
-            {"action": "reject", "reviewer": "ignored-reviewer"},
+            {"action": "reject", "reviewer": "ignored-reviewer", "reason": "other"},
         )
         assert result.outcome == "approved"
         assert result.finished_earlier_decision is True
@@ -510,6 +517,282 @@ def test_resume_after_write_failure_finishes_earlier_approval(
         assert line_count == (1,)
     finally:
         adapter_conn.close()
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_approve_pauses_at_the_reply_gate_and_stores_a_waiting_reply(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        result = submit_review(
+            reviewer_graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {"action": "approve", "reviewer": "integration-reviewer"},
+        )
+        assert result.reply_waiting is True
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert reply is not None
+        assert reply.status == "waiting"
+        assert reply.kind == "confirmation"
+        assert reply.drafted_by == "template"
+        assert reply.draft_body is not None
+        assert get_workflow(conn, TEST_TENANT, email_id).status == "approved"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_send_records_the_edited_text_once(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(reviewer_graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        sent = submit_reply(
+            reviewer_graph, conn, TEST_TENANT, email_id,
+            {"action": "send", "reviewer": "copilot", "text": "Texte modifié"},
+        )
+        assert sent.outcome == "sent"
+        assert sent.body == "Texte modifié"
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert reply.status == "sent"
+        assert reply.final_body == "Texte modifié"
+        assert reply.decided_by == "copilot"
+        again = submit_reply(reviewer_graph, conn, TEST_TENANT, email_id, {"action": "send", "reviewer": "copilot"})
+        assert again.outcome == "not_waiting"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_send_without_text_uses_the_draft(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        result = submit_reply(graph, conn, TEST_TENANT, email_id, {"action": "send", "reviewer": "copilot"})
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert result.outcome == "sent"
+        assert result.body == reply.draft_body
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_discard_records_no_body(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        result = submit_reply(graph, conn, TEST_TENANT, email_id, {"action": "discard", "reviewer": "copilot"})
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert result.outcome == "discarded"
+        assert reply.status == "discarded"
+        assert reply.final_body is None
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_blank_text_is_asked_again_and_the_reply_stays_waiting(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        refused = submit_reply(
+            graph, conn, TEST_TENANT, email_id,
+            {"action": "send", "reviewer": "copilot", "text": "   "},
+        )
+        assert refused.outcome == "asked_again"
+        assert refused.errors == ["the reply text is empty"]
+        assert client_replies.get(conn, TEST_TENANT, email_id).status == "waiting"
+        accepted = submit_reply(graph, conn, TEST_TENANT, email_id, {"action": "send", "reviewer": "copilot"})
+        assert accepted.outcome == "sent"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_reject_cannot_fulfil_drafts_a_refusal_by_default(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        result = submit_review(graph, conn, TEST_TENANT, email_id, {
+            "action": "reject", "reviewer": "r", "reason": "cannot_fulfil"
+        })
+        outcome = review_outcomes.get(conn, TEST_TENANT, email_id)
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert result.outcome == "rejected"
+        assert outcome.reject_reason == "cannot_fulfil"
+        assert reply is not None and reply.kind == "rejection"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_reject_duplicate_ends_without_a_reply(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {
+            "action": "reject", "reviewer": "r", "reason": "duplicate"
+        })
+        assert client_replies.get(conn, TEST_TENANT, email_id) is None
+        assert graph.get_state({"configurable": {"thread_id": f"tenant-{TEST_TENANT}:email-{email_id}"}}).next == ()
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_reject_duplicate_with_notify_drafts_a_refusal(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {
+            "action": "reject", "reviewer": "r", "reason": "duplicate", "notify_client": True
+        })
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert reply is not None and reply.kind == "rejection"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_stale_reviewing_claim_can_be_taken_again(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, _, saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    try:
+        conn.execute(
+            """
+            UPDATE email_workflows
+            SET status = 'reviewing', updated_at = now() - interval '11 minutes'
+            WHERE tenant_id = %s AND email_id = %s
+            """,
+            (TEST_TENANT, email_id),
+        )
+        assert claim_for_review(conn, TEST_TENANT, email_id) is not None
+        conn.execute(
+            """
+            UPDATE email_workflows
+            SET status = 'reviewing', updated_at = now()
+            WHERE tenant_id = %s AND email_id = %s
+            """,
+            (TEST_TENANT, email_id),
+        )
+        assert claim_for_review(conn, TEST_TENANT, email_id) is None
+    finally:
+        _close(saver)
+
+
+def test_stale_deciding_reply_can_be_claimed_again(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        conn.execute(
+            """
+            UPDATE client_replies
+            SET status = 'deciding', updated_at = now() - interval '11 minutes'
+            WHERE tenant_id = %s AND email_id = %s
+            """,
+            (TEST_TENANT, email_id),
+        )
+        assert client_replies.claim(conn, TEST_TENANT, email_id)
+        conn.execute(
+            "UPDATE client_replies SET status = 'deciding', updated_at = now() WHERE tenant_id = %s AND email_id = %s",
+            (TEST_TENANT, email_id),
+        )
+        assert not client_replies.claim(conn, TEST_TENANT, email_id)
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_reply_resume_error_releases_the_claim(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
+        with pytest.raises(RuntimeError, match="resume failed"):
+            submit_reply(
+                RaisingResumeGraph(graph), conn, TEST_TENANT, email_id,
+                {"action": "send", "reviewer": "copilot"},
+            )
+        assert client_replies.get(conn, TEST_TENANT, email_id).status == "waiting"
+    finally:
+        _close(worker_saver)
+        _close(reviewer_saver)
+
+
+def test_review_that_reached_the_reply_gate_but_crashed_is_finished_on_retry(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
+    reviewer_saver = open_checkpointer(database_url)
+    try:
+        graph, _, _ = _graph(catalogue, storage, reviewer_saver)
+        run = get_workflow(conn, TEST_TENANT, email_id)
+        config = {"configurable": {"thread_id": run.thread_id}}
+        graph.invoke(
+            Command(resume={"action": "approve", "reviewer": "first"}),
+            config,
+        )
+        conn.execute(
+            """
+            UPDATE email_workflows
+            SET status = 'reviewing', updated_at = now() - interval '11 minutes'
+            WHERE tenant_id = %s AND email_id = %s
+            """,
+            (TEST_TENANT, email_id),
+        )
+        result = submit_review(
+            graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {"action": "reject", "reviewer": "second", "reason": "other"},
+        )
+        assert result.outcome == "approved"
+        assert result.finished_earlier_decision is True
+        run = get_workflow(conn, TEST_TENANT, email_id)
+        assert run.reviewer == "first"
+        assert client_replies.get(conn, TEST_TENANT, email_id) is not None
+        snapshot = graph.get_state(config)
+        assert pending_interrupt(snapshot).get("kind") == "reply"
+    finally:
         _close(worker_saver)
         _close(reviewer_saver)
 

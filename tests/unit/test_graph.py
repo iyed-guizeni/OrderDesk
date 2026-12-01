@@ -8,9 +8,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from orderdesk.catalogue.memory import MemoryCatalogue
 from orderdesk.domain.catalogue import Product
 from orderdesk.domain.classification import EmailClassification
+from orderdesk.domain.draft import DraftOrder
 from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductInfo
 from orderdesk.domain.resolution import CandidateChoice
-from orderdesk.workflow.graph import build_graph
+from orderdesk.domain.review import ReviewDecision
+from orderdesk.workflow.graph import after_review, build_graph
 from tests.factories import make_email
 from tests.fakes import FakeLLM, FakeStorage
 
@@ -97,6 +99,21 @@ def test_ambiguous_lines_go_through_the_llm_choice() -> None:
 
     assert len(choose_llm.calls) == 1
     assert result["resolved_order"].lines[0].method == "llm_choice"
+
+
+def test_after_review_routes_approve_reject_notify_and_silent_reject() -> None:
+    approved = DraftOrder(customer_id=1, po_number=None, lines=[], total=0)
+    assert after_review(make_email_state(approved_order=approved)) == "write_draft"
+    cannot_fulfil = ReviewDecision(action="reject", reviewer="r", reason="cannot_fulfil")
+    duplicate = ReviewDecision(action="reject", reviewer="r", reason="duplicate")
+    assert after_review(make_email_state(review_decision=cannot_fulfil)) == "draft_reply"
+    assert after_review(make_email_state(review_decision=duplicate)) == "__end__"
+
+
+def make_email_state(**changes):
+    values = {"email": make_email(), **changes}
+    from orderdesk.workflow.state import WorkflowState
+    return WorkflowState(**values)
 
 
 def test_importing_app_does_not_load_settings() -> None:

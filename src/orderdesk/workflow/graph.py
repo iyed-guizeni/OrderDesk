@@ -12,6 +12,7 @@ from orderdesk.workflow.choose import make_choose_node, needs_choice
 from orderdesk.workflow.classification import make_classify_node
 from orderdesk.workflow.learn import make_learn_node
 from orderdesk.workflow.new_order import make_extract_node
+from orderdesk.workflow.reply import make_draft_reply_node, make_reply_gate_node
 from orderdesk.workflow.resolve import make_resolve_node
 from orderdesk.workflow.resolve_agent import make_resolve_agent_node, needs_agent
 from orderdesk.workflow.review import make_review_node
@@ -26,9 +27,13 @@ def after_resolve(state: WorkflowState) -> Literal["choose", "resolve_agent", "_
     return "choose" if needs_choice(state) == "choose" else needs_agent(state)
 
 
-def after_review(state: WorkflowState) -> Literal["write_draft", "__end__"]:
-    """Write only when the reviewer approved the draft."""
-    return "write_draft" if state.approved_order is not None else END
+def after_review(state: WorkflowState) -> Literal["write_draft", "draft_reply", "__end__"]:
+    """Write when approved; draft a refusal when a reject must notify the client; otherwise stop."""
+    if state.approved_order is not None:
+        return "write_draft"
+    if state.review_decision is not None and state.review_decision.notifies_client:
+        return "draft_reply"
+    return END
 
 
 def build_graph(
@@ -44,6 +49,7 @@ def build_graph(
     writer: ErpWriter,
     alias_writer: AliasWriter,
     checkpointer: BaseCheckpointSaver | None = None,
+    reply_llm: ChatLike | None = None,
 ) -> CompiledStateGraph:
     """The email workflow. Everything it needs is passed in: no API keys or files are touched at import."""
     builder = StateGraph(WorkflowState)
@@ -66,6 +72,8 @@ def build_graph(
     builder.add_node("review", make_review_node(erp))
     builder.add_node("write_draft", make_write_draft_node(writer))
     builder.add_node("learn", make_learn_node(alias_writer))
+    builder.add_node("draft_reply", make_draft_reply_node(reply_llm, profile))
+    builder.add_node("reply_gate", make_reply_gate_node())
 
     builder.add_edge(START, "classification")
     builder.add_conditional_edges("classification", route_email, list(branch_nodes))
@@ -78,9 +86,15 @@ def build_graph(
     builder.add_conditional_edges("choose", needs_agent, {"resolve_agent": "resolve_agent", END: "validate"})
     builder.add_edge("resolve_agent", "validate")
     builder.add_edge("validate", "review")
-    builder.add_conditional_edges("review", after_review, {"write_draft": "write_draft", END: END})
+    builder.add_conditional_edges(
+        "review",
+        after_review,
+        {"write_draft": "write_draft", "draft_reply": "draft_reply", END: END},
+    )
     builder.add_edge("write_draft", "learn")
-    builder.add_edge("learn", END)
+    builder.add_edge("learn", "draft_reply")
+    builder.add_edge("draft_reply", "reply_gate")
+    builder.add_edge("reply_gate", END)
     for name in branch_nodes:
         if name != "new_order":
             builder.add_edge(name, END)

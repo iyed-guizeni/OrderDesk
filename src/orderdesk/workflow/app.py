@@ -7,6 +7,7 @@ from orderdesk.catalogue.memory import MemoryCatalogue
 from orderdesk.catalogue.ports import ErpWriter, SynonymStore
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedOrder
+from orderdesk.domain.reply import ReplyText
 from orderdesk.domain.resolution import CandidateChoice
 from orderdesk.llm.client import make_fallback_chat, make_fallback_llm
 from orderdesk.profiles.ondyna import ONDYNA_PROFILE
@@ -42,4 +43,5 @@ def build_app_graph(
         writer=writer if writer is not None else catalogue,
         alias_writer=synonyms if synonyms is not None else catalogue,
         checkpointer=checkpointer,
+        reply_llm=make_fallback_llm(PROVIDER_CHAIN, ReplyText),
     )

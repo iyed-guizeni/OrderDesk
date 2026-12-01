@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from orderdesk.domain.resolution import Method
+from orderdesk.domain.review import RejectReason
 
 LineChangeKind = Literal[
     "unchanged", "filled", "code_changed", "quantity_changed",
@@ -28,3 +29,4 @@ class ReviewOutcome(BaseModel):
     outcome: Literal["approved_unchanged", "corrected", "rejected"]
     po_number: str | None
     lines: list[LineOutcome]
+    reject_reason: RejectReason | None = None

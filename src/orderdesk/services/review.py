@@ -10,8 +10,9 @@ from langsmith import Client
 from pydantic import BaseModel, ConfigDict
 
 from orderdesk.checks.review_outcome import review_outcome
-from orderdesk.db import email_workflows, review_outcomes
+from orderdesk.db import client_replies, email_workflows, review_outcomes
 from orderdesk.domain.draft import DraftOrder
+from orderdesk.domain.reply import ReplyDraft
 from orderdesk.domain.resolution import ResolvedOrder
 from orderdesk.domain.review import ReviewDecision
 from orderdesk.jobs.queue import SEND_FEEDBACK, enqueue
@@ -80,6 +81,19 @@ class ReviewResult(BaseModel):
     errors: list[str] = []
     erp_quotation_id: str | None = None
     finished_earlier_decision: bool = False
+    reply_waiting: bool = False
+
+
+def pending_interrupt(snapshot) -> dict | None:
+    """The value of the first pending interrupt (payloads are dicts with a kind)."""
+    for task in snapshot.tasks:
+        for item in task.interrupts:
+            return item.value
+    return None
+
+
+def as_model(model: type[BaseModel], value):
+    return model.model_validate(value) if isinstance(value, dict) else value
 
 
 def pending_draft(
@@ -94,14 +108,14 @@ def pending_draft(
         return None
 
     snapshot = graph.get_state({"configurable": {"thread_id": run.thread_id}})
-    for task in snapshot.tasks:
-        for interrupted in task.interrupts:
-            payload = interrupted.value
-            draft_data = payload.get("draft")
-            if draft_data is not None:
-                draft = DraftOrder.model_validate(draft_data)
-                return draft, list(payload.get("errors", []))
-    return None
+    payload = pending_interrupt(snapshot)
+    if payload is None or payload.get("kind") != "review":
+        return None
+    draft_data = payload.get("draft")
+    if draft_data is None:
+        return None
+    draft = DraftOrder.model_validate(draft_data)
+    return draft, list(payload.get("errors", []))
 
 
 def submit_review(
@@ -116,10 +130,7 @@ def submit_review(
     run = email_workflows.claim_for_review(conn, tenant_id, email_id)
     if run is None:
         return ReviewResult(outcome="not_waiting")
-
-    reviewer = decision.get("reviewer")
-    if not isinstance(reviewer, str):
-        reviewer = None
+    reviewer = decision.get("reviewer") if isinstance(decision.get("reviewer"), str) else None
     config = {
         "configurable": {"thread_id": run.thread_id},
         "run_name": "orderdesk_review",
@@ -129,71 +140,49 @@ def submit_review(
             "trace_id": str(run.trace_id) if run.trace_id else None,
         },
     }
+
     snapshot = graph.get_state(config)
-    if any(task.interrupts for task in snapshot.tasks):
-        try:
+    pending = pending_interrupt(snapshot)
+    finished_earlier = True
+    try:
+        if pending is not None and pending.get("kind") == "review":
             with workflow_trace(tracing_client):
-                result = graph.invoke(Command(resume=decision), config)
-        except Exception:
-            email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
-            raise
-        finished_earlier = False
-    elif snapshot.next:
-        try:
+                graph.invoke(Command(resume=decision), config)
+            finished_earlier = False
+        elif pending is None and snapshot.next:
             with workflow_trace(tracing_client):
-                result = graph.invoke(None, config)
-        except Exception:
-            email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
-            raise
-        finished_earlier = True
-    else:
-        result = dict(snapshot.values)
-        finished_earlier = True
-
-    if "__interrupt__" in result:
-        errors = result["__interrupt__"][0].value.get("errors", [])
+                graph.invoke(None, config)
+    except Exception:
         email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
-        return ReviewResult(outcome="asked_again", errors=errors)
+        raise
 
-    draft = result.get("draft_order")
-    if isinstance(draft, dict):
-        draft = DraftOrder.model_validate(draft)
-    approved = result.get("approved_order")
-    if isinstance(approved, dict):
-        approved = DraftOrder.model_validate(approved)
-    resolved = result.get("resolved_order")
-    if isinstance(resolved, dict):
-        resolved = ResolvedOrder.model_validate(resolved)
+    final = graph.get_state(config)
+    after = pending_interrupt(final)
+    if after is not None and after.get("kind") == "review":
+        email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
+        return ReviewResult(outcome="asked_again", errors=list(after.get("errors", [])))
 
-    decision_value = result.get("review_decision")
-    if isinstance(decision_value, dict):
-        applied_decision = ReviewDecision.model_validate(decision_value)
-    elif isinstance(decision_value, ReviewDecision):
-        applied_decision = decision_value
-    else:
-        applied_decision = ReviewDecision.model_validate(decision)
+    values = final.values
+    draft = as_model(DraftOrder, values.get("draft_order"))
+    approved = as_model(DraftOrder, values.get("approved_order"))
+    resolved = as_model(ResolvedOrder, values.get("resolved_order"))
+    applied = as_model(ReviewDecision, values.get("review_decision"))
+    if draft is None or applied is None:
+        raise RuntimeError("review completed without a draft or a decision")
 
-    actual_reviewer = applied_decision.reviewer
-
-    if draft is None:
-        raise RuntimeError("review completed without a draft state")
-
-    if result.get("approved_order") is not None:
-        quotation_id = result.get("erp_quotation_id")
-        outcome = review_outcome(draft, approved, resolved, applied_decision)
-        with conn.transaction():
-            review_outcomes.record(conn, tenant_id, email_id, run.trace_id, actual_reviewer, outcome)
-            email_workflows.finish_review(conn, tenant_id, email_id, "approved", actual_reviewer, quotation_id)
-            enqueue(conn, tenant_id, email_id, kind=SEND_FEEDBACK)
-        return ReviewResult(
-            outcome="approved",
-            erp_quotation_id=quotation_id,
-            finished_earlier_decision=finished_earlier,
-        )
-
-    outcome = review_outcome(draft, None, resolved, applied_decision)
+    reply = ReplyDraft.model_validate(after["reply"]) if after is not None and after.get("kind") == "reply" else None
+    outcome = review_outcome(draft, approved, resolved, applied)
+    status = "approved" if approved is not None else "rejected"
+    quotation_id = values.get("erp_quotation_id") if approved is not None else None
     with conn.transaction():
-        review_outcomes.record(conn, tenant_id, email_id, run.trace_id, actual_reviewer, outcome)
-        email_workflows.finish_review(conn, tenant_id, email_id, "rejected", actual_reviewer, None)
+        review_outcomes.record(conn, tenant_id, email_id, run.trace_id, applied.reviewer, outcome)
+        email_workflows.finish_review(conn, tenant_id, email_id, status, applied.reviewer, quotation_id)
         enqueue(conn, tenant_id, email_id, kind=SEND_FEEDBACK)
-    return ReviewResult(outcome="rejected", finished_earlier_decision=finished_earlier)
+        if reply is not None:
+            client_replies.create_waiting(conn, tenant_id, email_id, reply)
+    return ReviewResult(
+        outcome=status,
+        erp_quotation_id=quotation_id,
+        finished_earlier_decision=finished_earlier,
+        reply_waiting=reply is not None,
+    )
