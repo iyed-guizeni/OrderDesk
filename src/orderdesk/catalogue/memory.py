@@ -6,7 +6,8 @@ Postgres full-text + pgvector search, the product_synonyms table) keep the same 
 
 from collections.abc import Iterable, Mapping
 
-from orderdesk.catalogue.text import code_key, normalize, tokens
+from orderdesk.catalogue.scoring import rank_products
+from orderdesk.catalogue.text import code_key, normalize
 from orderdesk.domain.catalogue import Candidate, Customer, PastOrder, Product
 from orderdesk.domain.quotation import AliasOutcome, QuotationRequest
 
@@ -27,7 +28,6 @@ class MemoryCatalogue:
         self._orders = {
             cid: sorted(orders, key=lambda o: o.date, reverse=True) for cid, orders in (past_orders or {}).items()
         }
-        self._tokens = {key: tokens(f"{p.code} {p.name} {p.finish or ''}") for key, p in self._products.items()}
         self._draft_ids_by_origin: dict[str, str] = {}
         self._draft_quotations: dict[str, QuotationRequest] = {}
         self._alias_events: dict[tuple[int, int, str], str] = {}
@@ -57,16 +57,7 @@ class MemoryCatalogue:
         )
 
     def search(self, text: str, limit: int) -> list[Candidate]:
-        """Score = share of the client's words found in the product (code, name, finish)."""
-        wanted = tokens(text)
-        if not wanted:
-            return []
-        scored = [
-            Candidate(product=self._products[key], score=round(len(wanted & words) / len(wanted), 3))
-            for key, words in self._tokens.items()
-            if wanted & words
-        ]
-        return sorted(scored, key=lambda c: (-c.score, c.product.code))[:limit]
+        return rank_products(self._products.values(), text, limit)
 
     def find_alias(self, customer_id: int, text: str) -> str | None:
         return self._aliases.get((customer_id, normalize(text)))

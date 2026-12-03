@@ -12,7 +12,7 @@ services:
 
   # The Odoo ERP (community edition)
   odoo:
-    image: odoo:18
+    image: odoo:19
     depends_on:
       - odoo-db
     ports:
@@ -22,7 +22,7 @@ services:
       USER: odoo
       PASSWORD: ${ODOO_DB_PASSWORD}
     volumes:
-      - odoo-data:/var/lib/odoo
+      - odoo19-data:/var/lib/odoo
     restart: unless-stopped
 
   # OrderDesk's own database (with pgvector for later steps)
@@ -40,5 +40,5 @@ services:
 
 volumes:
   odoo-db-data:
-  odoo-data:
+  odoo19-data:
   app-db-data:

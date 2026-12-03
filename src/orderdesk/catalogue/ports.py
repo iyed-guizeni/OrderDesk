@@ -63,5 +63,9 @@ class AliasWriter(Protocol):
         ...
 
 
+class Catalogue(ErpPort, ProductSearch, Protocol):
+    """What the graph reads from an ERP: products, customers, confirmed orders, and product search."""
+
+
 class SynonymStore(AliasStore, AliasWriter, Protocol):
     """One synonym adapter used for both alias lookup and learning."""

@@ -9,15 +9,14 @@ import logging
 
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
+from orderdesk.catalogue.backends import open_erp_backend
 from orderdesk.config import load_settings
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
-from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.feedback import LangSmithFeedback, make_send_feedback
 from orderdesk.jobs.queue import PROCESS_EMAIL, SEND_FEEDBACK
 from orderdesk.jobs.worker import HANDLERS, default_worker_name, make_process_email, run_forever, run_until_empty
-from orderdesk.profiles.demo_catalogue import make_demo_catalogue
 from orderdesk.storage import LocalStorage
 from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
 from orderdesk.workflow.app import build_app_graph
@@ -35,10 +34,12 @@ def main() -> None:
     checkpointer = open_checkpointer(settings.database_url)
     adapter_conn = connect(settings.database_url)
     tracing_client = make_tracing_client() if workflow_tracing_enabled() else None
+    backend = None
     try:
-        drafts = PostgresDrafts(adapter_conn, settings.tenant_id)
+        backend = open_erp_backend(settings, adapter_conn)
+        logging.info("ERP backend: %s", backend.name)
         synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
-        graph = build_app_graph(storage, make_demo_catalogue(), checkpointer, drafts, synonyms)
+        graph = build_app_graph(storage, backend.catalogue, checkpointer, backend.writer, synonyms)
         feedback_sender = LangSmithFeedback(tracing_client) if tracing_client is not None else None
         handlers = {
             **HANDLERS,
@@ -52,6 +53,8 @@ def main() -> None:
             else:
                 run_forever(conn, worker_name, handlers=handlers, tenant_ids=[settings.tenant_id])
     finally:
+        if backend is not None:
+            backend.close()
         adapter_conn.close()
         checkpointer.conn.close()
         if tracing_client is not None:

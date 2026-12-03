@@ -4,7 +4,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from orderdesk.catalogue.memory import MemoryCatalogue
-from orderdesk.catalogue.ports import ErpWriter, SynonymStore
+from orderdesk.catalogue.ports import Catalogue, ErpWriter, SynonymStore
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.reply import ReplyText
@@ -24,11 +24,13 @@ PROVIDER_CHAIN = [
 
 def build_app_graph(
     storage: Storage,
-    catalogue: MemoryCatalogue,
+    catalogue: Catalogue,
     checkpointer: BaseCheckpointSaver | None,
     writer: ErpWriter | None = None,
     synonyms: SynonymStore | None = None,
 ) -> CompiledStateGraph:
+    if (writer is None or synonyms is None) and not isinstance(catalogue, MemoryCatalogue):
+        raise TypeError("writer and synonyms are required unless the catalogue is a MemoryCatalogue")
     """Construct the application graph and its model clients on demand."""
     return build_graph(
         classify_llm=make_fallback_llm(PROVIDER_CHAIN, EmailClassification),

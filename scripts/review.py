@@ -5,6 +5,7 @@ from pathlib import Path
 
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
+from orderdesk.catalogue.backends import open_erp_backend
 from orderdesk.config import load_settings
 from orderdesk.db import client_replies
 from orderdesk.db.checkpointer import open_checkpointer
@@ -13,7 +14,6 @@ from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.email_workflows import list_waiting_review
 from orderdesk.db.product_synonyms import PostgresSynonyms
-from orderdesk.profiles.demo_catalogue import make_demo_catalogue
 from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
@@ -59,9 +59,14 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _show_draft(graph, conn, drafts: PostgresDrafts, tenant_id: int, email_id: int) -> int:
+def _show_draft(graph, conn, drafts: PostgresDrafts | None, backend_name: str, tenant_id: int, email_id: int) -> int:
     run = get_workflow(conn, tenant_id, email_id)
     if run is not None and run.status == "approved" and run.erp_quotation_id is not None:
+        if backend_name == "odoo":
+            print(f"Email {email_id} | quotation {run.erp_quotation_id} (Odoo) | status {run.status}")
+            return 0
+        if drafts is None:
+            return 1
         stored = drafts.get_quotation(run.erp_quotation_id)
         if stored is not None:
             request, state = stored
@@ -120,10 +125,12 @@ def main() -> int:
     checkpointer = open_checkpointer(settings.database_url)
     adapter_conn = connect(settings.database_url)
     tracing_client = make_tracing_client() if workflow_tracing_enabled() else None
+    backend = None
     try:
-        drafts = PostgresDrafts(adapter_conn, settings.tenant_id)
+        backend = open_erp_backend(settings, adapter_conn)
+        drafts = backend.writer if isinstance(backend.writer, PostgresDrafts) else None
         synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
-        graph = build_app_graph(storage, make_demo_catalogue(), checkpointer, drafts, synonyms)
+        graph = build_app_graph(storage, backend.catalogue, checkpointer, backend.writer, synonyms)
         with connect(settings.database_url) as conn:
             if args.command == "list":
                 runs = list_waiting_review(conn, settings.tenant_id)
@@ -134,7 +141,7 @@ def main() -> int:
                 return 0
 
             if args.command == "show":
-                return _show_draft(graph, conn, drafts, settings.tenant_id, args.email_id)
+                return _show_draft(graph, conn, drafts, backend.name, settings.tenant_id, args.email_id)
 
             if args.command == "replies":
                 replies = client_replies.list_waiting(conn, settings.tenant_id)
@@ -190,6 +197,8 @@ def main() -> int:
                 print(f"reply waiting: scripts/review.py reply-show {args.email_id}")
             return 0 if result.outcome in {"approved", "rejected"} else 1
     finally:
+        if backend is not None:
+            backend.close()
         adapter_conn.close()
         checkpointer.conn.close()
         if tracing_client is not None:

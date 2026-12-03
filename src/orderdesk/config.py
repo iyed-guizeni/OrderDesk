@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 
@@ -10,6 +11,7 @@ class Settings:
     database_url: str
     storage_dir: Path
     tenant_id: int
+    erp_backend: Literal["demo", "odoo"]
 
 
 def load_settings() -> Settings:
@@ -17,8 +19,34 @@ def load_settings() -> Settings:
     database_url = os.environ.get("APP_DATABASE_URL")
     if not database_url:
         raise RuntimeError("APP_DATABASE_URL is missing. Add it to your .env file.")
+    erp_backend = os.environ.get("ERP_BACKEND", "demo")
+    if erp_backend not in {"demo", "odoo"}:
+        raise RuntimeError("ERP_BACKEND must be demo or odoo")
     return Settings(
         database_url=database_url,
         storage_dir=Path(os.environ.get("STORAGE_DIR", "data/storage")),
         tenant_id=int(os.environ.get("TENANT_ID", "1")),
+        erp_backend=erp_backend,
+    )
+
+
+@dataclass(frozen=True)
+class OdooSettings:
+    url: str
+    database: str
+    api_key: str
+
+
+def load_odoo_settings() -> OdooSettings:
+    load_dotenv()
+    database = os.environ.get("ODOO_DB")
+    if not database:
+        raise RuntimeError("ODOO_DB is missing")
+    api_key = os.environ.get("ODOO_API_KEY")
+    if not api_key:
+        raise RuntimeError("ODOO_API_KEY is missing")
+    return OdooSettings(
+        url=os.environ.get("ODOO_URL", "http://localhost:8069"),
+        database=database,
+        api_key=api_key,
     )
