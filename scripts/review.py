@@ -41,7 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     reject.add_argument("--reviewer", required=True)
     reject.add_argument("--comment")
     reject.add_argument("--reason", required=True, choices=["duplicate", "not_an_order", "cannot_fulfil", "other"])
-    reject.add_argument("--notify", "--no-notify", action=argparse.BooleanOptionalAction, default=None, dest="notify")
+    reject.add_argument("--notify", action=argparse.BooleanOptionalAction, default=None)  # also adds --no-notify
 
     commands.add_parser("replies", help="list replies waiting for send or discard")
 

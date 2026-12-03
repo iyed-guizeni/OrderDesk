@@ -1,80 +1,43 @@
-# Review Report: batch 5 (LangSmith review feedback, corrections become eval cases)
+# Review Report: batch 6 (client reply with Send/Discard gate, reject reasons, stale claims)
 
-**Verdict: accepted, after corrections by the lead** (2 findings from the live run fixed, 1 bug fixed, 1 refactor,
-missing tests added).
+**Verdict: accepted, with 2 small fixes by the lead.** Reviewed **by reading** (new workflow, since 2026-12-01): the
+commit `8411fc3`, the report and its pasted evidence. The lead ran only the new test file and ruff for its own fixes.
 
-## Checked independently
-- `pytest tests/unit -q`: **295 passed** (286 from Copilot + 9 added by the lead).
-- `pytest tests/integration -q`: **45 passed, 0 skipped**, also with `LANGGRAPH_STRICT_MSGPACK=true`.
-- Migrate: 0007 applied; a second run reports `database is up to date`.
-- `ruff check` on every touched file: clean. (Old files still have ruff errors; not part of this batch.)
-- `.env` and `evals/e2e/ondyna.jsonl` are unchanged.
-- **Live LangSmith check, run by the lead** (real LLMs, synthetic emails from the demo customer, `WORKFLOW_TRACING=true`
-  set for the process only):
-  - email 1344: the worker created **one** trace `orderdesk_workflow` whose id **equals** `email_workflows.trace_id`
-    (16 runs). Approved with `--qty 0=5` → `DRAFT-0081`; the feedback job sent `review_outcome` (score 0,
-    `corrected`) and `line_changes` (score 0.5, line 0 `quantity_changed`, `proposed_by: alias`);
-  - the feedback job reset to pending and run again (a retry): still **exactly 2** feedbacks, so no duplicate;
-  - email 1346: approved unchanged → `review_outcome` score 1, `approved_unchanged`, "0 of 2 lines changed";
-  - in both traces: **no email address, no sender domain, no storage key**. The customer name appears **only** in the
-    email body and the prompts built from it (the email signature). See finding 2.
-- Agent nesting was proven with a small probe graph (the agent's `@traceable` runs nest under the workflow run and use
-  the redacting client). The live emails resolved by alias, so the agent didn't run in them.
+## Evidence in the report
+- Unit 331 passed, integration 57 passed, strict msgpack 57 passed, 0 skipped; ruff clean.
+- Migrations: both pasted runs say `database is up to date`, because 0008 was applied earlier during implementation.
+  Acceptable, but the first-application output is missing.
+- Live run (emails 1661–1663) matched every expected result:
+  - A: French, `drafted by llm`, `5 × PF60375`, total `1 325,00 € HT`, `DRAFT-0115`; sent once, then `not_waiting`;
+  - B: English, kind `rejection`, the `cannot_fulfil` sentence; discarded;
+  - C: `duplicate` → no reply; `check.py` confirms statuses, reasons and done feedback jobs.
+- The two reply texts read well. The LLM wrote no numbers, and every fact came from code.
+- Small integrity note: the report prints `reply waiting: scripts\review.py …`, but the code prints
+  `scripts/review.py …`. The output was edited or comes from an earlier version. Evidence must be pasted verbatim.
 
-## Acceptance criteria
-- [x] Unit and integration suites pass, no skips. Migrate applies 0007 once. Ruff clean on touched files.
-- [x] Tracing on: one trace with id = `trace_id`; agent runs nest; no address or storage key; customer name only in
-      the body (agreed trade-off, see finding 2).
-- [x] Tracing off: nothing sent; the feedback job is done as "skipped" (unit test added by the lead).
-- [x] One `review_outcomes` row and one `send_feedback` job per decision, in one transaction; the first decision
-      wins (claim + `ON CONFLICT DO NOTHING`).
-- [x] Feedback on the saved trace; a retry never duplicates it (checked live and in integration); no reviewer name,
-      no comment text.
-- [x] A LangSmith error only fails the feedback job, which retries (seen live: `LangSmithNotFoundError` → job
-      `pending`, review untouched).
-- [x] `write_candidates` writes the e2e format; `ondyna.jsonl` untouched.
-- [x] No SQL outside `db/`; every query filters by `tenant_id`.
+## Checked by reading
+- All 38 required test names exist (checked by a script). The changed existing tests are listed with their reasons.
+- `submit_review` and `submit_reply` follow the specified logic line by line: kind-aware resume, one transaction for
+  outcome + status + feedback job + waiting reply, `asked_again` and release paths.
+- `draft_reply`: catches only `AllProvidersFailed`; `text_is_safe` runs on every LLM answer; the template fallback
+  never fails an approval.
+- SQL: every query filters by `tenant_id`; the stale-claim conditions are as specified; `CHECK (sent ⇔ final_body)`.
+- The prompt gets only the subject and the body: no sender address, no ids.
 
-## Findings from the live run, fixed by the lead
-1. **Feedback would stop working in a future LangSmith release.** Creating feedback without naming the trace's
-   project gives *"Creating feedback for a run without session_id is deprecated and will stop working"*.
-   - First idea, `get_tracer_project()`, failed live: `.env` traces to an **agent address** (`LANGSMITH_AGENT_*`),
-     stored in the project `orderdesk-local`, while `get_tracer_project()` returned `"default"` → not found.
-   - `read_run(trace_id).session_id` works but is itself deprecated, and its replacement needs the project id
-     already.
-   - **Fix:** `LangSmithFeedback` uses `langsmith.address.resolve_destination()`, the SDK's own rule for where a root
-     run goes. With an agent address it passes `address=` (no lookup); with a project it looks up the project id once
-     and passes `session_id=`. Live: no warning, feedback lands. 3 unit tests.
-2. **The customer name was in structured trace fields.** Extract copies the signature into
-   `customer_name_as_written` and `contact_name`, and these appeared in 10+ runs (state, tool-call args, parser
-   output). Added both keys to `SENSITIVE_KEYS`; live check: they are redacted everywhere. The body itself still
-   contains the signature. That was the agreed trade-off (synthetic data only; a trace without the body is useless
-   for debugging). For real data, see open point 1.
-
-## Other corrections by the lead
-3. Bug: the `approved_unchanged` comment always said "0 of 0 lines changed". It now counts the lines.
-4. `scripts/export_corrections.py` had its logic in `main()` behind `load_settings()`, so it couldn't be tested on the
-   test tenant. Moved to `evals_export.write_candidates(conn, tenant_id, target)`; the script is now thin.
-5. Missing tests added (the task asked for them):
-   - unit: the handler skips without a sender or without a trace, raises when the outcome is missing, and sends every
-     item on the saved trace; a conflict counts as sent; feedback destination (project / address); redaction of the
-     signature fields;
-   - integration: reject → a `rejected` row and a pending feedback job; the earlier-decision path records the
-     **earlier** reviewer and `approved_unchanged`; a retried feedback job sends the same `feedback_id`s;
-     `write_candidates` writes one case with the approved codes.
-
-## Good decisions by Copilot
-- The try/except is around the invoke only. The outcome, status and job are written together afterwards.
-- The resolver agent opens a fresh context only when there is no current run tree, so agent-only tracing still
-  works with workflow tracing off.
-- An honest report: no live LangSmith call was claimed.
+## Fixes by the lead
+1. **Reviews paused before this batch would get stuck.** Their interrupt payload has no `"kind"`
+   (`{"draft", "errors"}`). With the new code, `submit_review` would see "no review pause", skip the resume, then
+   raise `RuntimeError` **outside** the try block, leaving the status `reviewing`. This affects emails 790/791 in the
+   dev DB, and any review waiting during a real deployment. `pending_interrupt` now treats a payload with `"draft"`
+   and no `"kind"` as a review. Test: `tests/unit/test_pending_interrupt.py` (2 tests).
+2. `--notify` was declared as `"--notify", "--no-notify"` with `BooleanOptionalAction`. The action already creates
+   `--no-notify` itself, so this also produced a stray `--no-no-notify`. Now only `--notify`. Checked: no flag → None,
+   `--notify` → True, `--no-notify` → False.
 
 ## Open points
-1. **Real data (company pilot):** the body and prompts go to LangSmith as written. Before any real email, either
-   self-host Langfuse or trace metadata only (no inputs/outputs) for production tenants.
-2. **A crash between a successful resume and the outcome transaction** leaves the status `reviewing` (not
-   `waiting_review`), so no one can retry the review. The quotation itself is safe (idempotent origin). It's rare and
-   predates this batch. A later fix: treat a `reviewing` row older than N minutes as claimable again.
-3. The review resume is its own trace (`orderdesk_review`), linked to the workflow trace by `metadata.trace_id`.
-   That's fine; feedback goes on the workflow trace.
-4. Dev DB: emails 790 and 791 are still `waiting_review` (unknown customer). They're harmless.
+1. The signature says "L'équipe commerciale ONDYNA": the LLM takes the company name from the ONDYNA profile. That's fine
+   for the private CEO demo. The public sandboxes (phase 2) must use fictional-brand profiles.
+2. A stale review claim can be re-taken while a very slow first process is still running. The checkpoint keeps the
+   first decision (the second sees `finished_earlier`), so no double write. Accepted.
+3. The phase 1 new-order flow is complete: email → quotation → approved reply. Next: phase 2 (demo ERP in Postgres,
+   sandbox templates).

@@ -88,7 +88,10 @@ def pending_interrupt(snapshot) -> dict | None:
     """The value of the first pending interrupt (payloads are dicts with a kind)."""
     for task in snapshot.tasks:
         for item in task.interrupts:
-            return item.value
+            value = item.value
+            if isinstance(value, dict) and "kind" not in value and "draft" in value:
+                return {**value, "kind": "review"}  # a review paused before replies existed had no "kind"
+            return value
     return None
 
 
