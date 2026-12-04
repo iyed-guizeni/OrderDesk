@@ -1,4 +1,3 @@
-
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -29,6 +28,7 @@ def _clean(connection: psycopg.Connection) -> None:
     connection.execute("DELETE FROM demo_orders WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
     connection.execute("DELETE FROM demo_customers WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
     connection.execute("DELETE FROM demo_products WHERE tenant_id = ANY(%s)", (TEST_TENANTS,))
+    connection.execute("DELETE FROM tenants WHERE id = ANY(%s)", (TEST_TENANTS,))
 
 
 @pytest.fixture

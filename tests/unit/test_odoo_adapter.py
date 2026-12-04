@@ -88,6 +88,15 @@ def test_catalogue_is_cached_until_it_expires() -> None:
     assert fake.product_loads == 2
 
 
+def test_find_customer_escapes_like_wildcards() -> None:
+    fake = FakeOdooClient()
+    fake.answers[("res.partner", "search_read")] = []
+    adapter = OdooAdapter(fake)
+    assert adapter.find_customer("a_b%c@x.example") is None
+    call = next(item for item in fake.calls if item[1] == "search_read")
+    assert call[2]["domain"] == [["email", "=ilike", "a\\_b\\%c@x.example"]]
+
+
 def test_find_customer_returns_the_commercial_partner() -> None:
     fake = FakeOdooClient()
     fake.answers[("res.partner", "search_read")] = [{"commercial_partner_id": [51, "Sanitaire Rhône"]}]

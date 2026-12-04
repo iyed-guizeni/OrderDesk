@@ -10,7 +10,6 @@ from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.reply import ReplyText
 from orderdesk.domain.resolution import CandidateChoice
 from orderdesk.llm.client import make_fallback_chat, make_fallback_llm
-from orderdesk.profiles.ondyna import ONDYNA_PROFILE
 from orderdesk.storage import Storage
 from orderdesk.workflow.graph import build_graph
 
@@ -28,16 +27,18 @@ def build_app_graph(
     checkpointer: BaseCheckpointSaver | None,
     writer: ErpWriter | None = None,
     synonyms: SynonymStore | None = None,
+    *,
+    profile: str,
 ) -> CompiledStateGraph:
+    """Construct the application graph and its model clients on demand."""
     if (writer is None or synonyms is None) and not isinstance(catalogue, MemoryCatalogue):
         raise TypeError("writer and synonyms are required unless the catalogue is a MemoryCatalogue")
-    """Construct the application graph and its model clients on demand."""
     return build_graph(
         classify_llm=make_fallback_llm(PROVIDER_CHAIN, EmailClassification),
         extract_llm=make_fallback_llm(PROVIDER_CHAIN, ExtractedOrder),
         choose_llm=make_fallback_llm(PROVIDER_CHAIN, CandidateChoice),
         agent_llm=make_fallback_chat(PROVIDER_CHAIN),
-        profile=ONDYNA_PROFILE,
+        profile=profile,
         storage=storage,
         erp=catalogue,
         search=catalogue,

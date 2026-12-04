@@ -16,6 +16,21 @@ def test_erp_backend_rejects_other_values(monkeypatch: pytest.MonkeyPatch) -> No
         load_settings()
 
 
+def test_business_pack_defaults_to_rivalia(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", "postgresql://example")
+    monkeypatch.delenv("BUSINESS_PACK", raising=False)
+    monkeypatch.setattr("orderdesk.config.load_dotenv", lambda: None)
+    assert load_settings().business_pack == "rivalia"
+
+
+def test_business_pack_rejects_other_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", "postgresql://example")
+    monkeypatch.setenv("BUSINESS_PACK", "other")
+    monkeypatch.setattr("orderdesk.config.load_dotenv", lambda: None)
+    with pytest.raises(RuntimeError, match="BUSINESS_PACK must be rivalia or ondyna"):
+        load_settings()
+
+
 def test_odoo_settings_name_the_missing_variable_without_its_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ODOO_DB", raising=False)
     monkeypatch.delenv("ODOO_API_KEY", raising=False)

@@ -12,6 +12,7 @@ class Settings:
     storage_dir: Path
     tenant_id: int
     erp_backend: Literal["demo", "odoo"]
+    business_pack: Literal["rivalia", "ondyna"]
 
 
 def load_settings() -> Settings:
@@ -22,11 +23,15 @@ def load_settings() -> Settings:
     erp_backend = os.environ.get("ERP_BACKEND", "demo")
     if erp_backend not in {"demo", "odoo"}:
         raise RuntimeError("ERP_BACKEND must be demo or odoo")
+    business_pack = os.environ.get("BUSINESS_PACK", "rivalia")
+    if business_pack not in {"rivalia", "ondyna"}:
+        raise RuntimeError("BUSINESS_PACK must be rivalia or ondyna")
     return Settings(
         database_url=database_url,
         storage_dir=Path(os.environ.get("STORAGE_DIR", "data/storage")),
         tenant_id=int(os.environ.get("TENANT_ID", "1")),
         erp_backend=erp_backend,
+        business_pack=business_pack,
     )
 
 

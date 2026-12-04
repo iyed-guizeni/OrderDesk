@@ -14,6 +14,7 @@ from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.email_workflows import list_waiting_review
 from orderdesk.db.product_synonyms import PostgresSynonyms
+from orderdesk.profiles.packs import get_pack
 from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
@@ -100,10 +101,7 @@ def _show_reply(conn, tenant_id: int, email_id: int) -> int:
     if reply is None:
         print(f"Email {email_id} has no reply.")
         return 1
-    print(
-        f"Email {email_id} | {reply.kind} | {reply.language} | "
-        f"drafted by {reply.drafted_by} | status {reply.status}"
-    )
+    print(f"Email {email_id} | {reply.kind} | {reply.language} | drafted by {reply.drafted_by} | status {reply.status}")
     print(f"Subject: {reply.subject}")
     print()
     print(reply.final_body if reply.status == "sent" and reply.final_body is not None else reply.draft_body)
@@ -128,9 +126,17 @@ def main() -> int:
     backend = None
     try:
         backend = open_erp_backend(settings, adapter_conn)
+        pack = get_pack(settings.business_pack)
         drafts = backend.writer if isinstance(backend.writer, PostgresDrafts) else None
         synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
-        graph = build_app_graph(storage, backend.catalogue, checkpointer, backend.writer, synonyms)
+        graph = build_app_graph(
+            storage,
+            backend.catalogue,
+            checkpointer,
+            backend.writer,
+            synonyms,
+            profile=pack.profile,
+        )
         with connect(settings.database_url) as conn:
             if args.command == "list":
                 runs = list_waiting_review(conn, settings.tenant_id)

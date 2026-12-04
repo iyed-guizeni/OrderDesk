@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from pydantic import BaseModel, ConfigDict
 
-from orderdesk.odoo.adapter import SEED_ORIGIN_PREFIX
+from orderdesk.odoo.adapter import SEED_ORIGIN_PREFIX, ilike_exact
 from orderdesk.odoo.client import OdooClient
 from orderdesk.profiles.demo_catalogue import DEMO_CUSTOMERS, DEMO_PAST_ORDERS, DEMO_PRODUCTS
 
@@ -185,7 +185,7 @@ def seed_odoo_demo(client: OdooClient) -> OdooSeedCounts:
         existing = client.call(
             "res.partner",
             "search_read",
-            domain=[["email", "=ilike", email]],
+            domain=[["email", "=ilike", ilike_exact(email)]],
             fields=["id", "commercial_partner_id"],
             limit=1,
         )

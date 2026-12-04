@@ -26,6 +26,11 @@ ODOO_UOM = {
 SEED_ORIGIN_PREFIX = "OrderDesk seed"
 
 
+def ilike_exact(value: str) -> str:
+    """Escape LIKE wildcards, so =ilike compares the text itself, ignoring case only."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class OdooAdapter:
     """ErpPort + ProductSearch + ErpWriter on Odoo 19."""
 
@@ -131,7 +136,7 @@ class OdooAdapter:
         rows = self.client.call(
             "res.partner",
             "search_read",
-            domain=[["email", "=ilike", email.strip()]],
+            domain=[["email", "=ilike", ilike_exact(email.strip())]],
             fields=["commercial_partner_id"],
             order="id",
             limit=1,
@@ -163,12 +168,12 @@ class OdooAdapter:
             order="order_id, sequence, id",
         )
 
-        for line in line_rows:
-            product_id_field = line.get("product_id")
-            if isinstance(product_id_field, list) and product_id_field:
-                pid = int(product_id_field[0])
-                if pid not in self._id_cache:
-                    self.refresh()
+        self._catalogue()
+        line_product_ids = {
+            int(line["product_id"][0]) for line in line_rows if isinstance(line.get("product_id"), list)
+        }
+        if not line_product_ids <= self._id_cache.keys():
+            self.refresh()  # once per call, even if several products are missing
 
         result: list[PastOrder] = []
         for order in orders:

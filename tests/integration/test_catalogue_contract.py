@@ -129,6 +129,10 @@ def test_find_customer_ignores_case(backend) -> None:
     assert customer.name == "Sanitaire Rhône"
 
 
+def test_find_customer_does_not_treat_underscore_as_wildcard(backend) -> None:
+    assert backend.find_customer("achats@sanitaire_rhone.example") is None
+
+
 def test_find_customer_unknown_returns_none(backend) -> None:
     assert backend.find_customer("unknown@example.com") is None
 
