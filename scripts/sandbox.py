@@ -10,7 +10,7 @@ from orderdesk.db.tenants import get as get_tenant
 from orderdesk.intake.service import ingest_email
 from orderdesk.profiles.packs import get_pack
 from orderdesk.services.sandbox import (
-    SANDBOX_DAYS,
+    SANDBOX_HOURS,
     build_sample_eml,
     create_sandbox,
     delete_expired_sandboxes,
@@ -25,7 +25,7 @@ def main() -> int:
 
     create = commands.add_parser("create")
     create.add_argument("--name", default="Sandbox")
-    create.add_argument("--days", type=int, default=SANDBOX_DAYS)
+    create.add_argument("--hours", type=int, default=SANDBOX_HOURS)
 
     commands.add_parser("samples")
 
@@ -45,7 +45,7 @@ def main() -> int:
 
     if args.command == "create":
         with connect(settings.database_url) as conn:
-            tenant = create_sandbox(conn, pack, args.name, now, args.days)
+            tenant = create_sandbox(conn, pack, args.name, now, args.hours)
         expires = tenant.expires_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M") if tenant.expires_at else ""
         print(f"sandbox {tenant.id} created: pack {pack.name}, {len(pack.products)} products, expires {expires} UTC")
         return 0

@@ -1,5 +1,3 @@
-
-
 import logging
 import os
 import socket
@@ -37,7 +35,15 @@ HANDLERS: dict[str, Handler] = {PROCESS_EMAIL: process_email}
 
 
 def make_process_email(graph: CompiledStateGraph, tracing_client: Client | None = None) -> Handler:
-    """Build the production job handler around the graph constructed at worker startup."""
+    """Build the production job handler around one graph (every job uses it)."""
+    return make_tenant_process_email(lambda _tenant_id: graph, tracing_client)
+
+
+def make_tenant_process_email(
+    graph_for: Callable[[int], CompiledStateGraph],
+    tracing_client: Client | None = None,
+) -> Handler:
+    """Build the production job handler; graph_for(tenant_id) gives the graph bound to the job's tenant."""
 
     def handle(conn: psycopg.Connection, job: Job) -> None:
         run = start(conn, job.tenant_id, job.email_id)
@@ -47,6 +53,7 @@ def make_process_email(graph: CompiledStateGraph, tracing_client: Client | None 
 
         # A retry starts from the original email; review is the only point before any ERP write.
         email = load_email_context(conn, job.tenant_id, job.email_id)
+        graph = graph_for(job.tenant_id)
         config = {
             "configurable": {"thread_id": run.thread_id},
             "run_name": "orderdesk_workflow",

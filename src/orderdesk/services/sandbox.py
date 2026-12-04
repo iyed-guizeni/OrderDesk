@@ -11,7 +11,7 @@ from orderdesk.db.demo_erp import seed_catalogue
 from orderdesk.db.tenants import Tenant
 from orderdesk.domain.pack import BusinessPack, SampleEmail
 
-SANDBOX_DAYS = 7
+SANDBOX_HOURS = 24
 
 
 class ThreadDeleter(Protocol):
@@ -23,13 +23,15 @@ def create_sandbox(
     pack: BusinessPack,
     name: str,
     now: datetime,
-    days: int = SANDBOX_DAYS,
+    hours: int = SANDBOX_HOURS,
     tenant_id: int | None = None,
+    token_hash: str | None = None,
 ) -> Tenant:
-    """Create the sandbox tenant row and seed its catalogue in one transaction."""
-    expires_at = now + timedelta(days=days)
+    """Create the sandbox tenant row and seed its catalogue in one transaction.
+    token_hash: sha256 of the browser's session token (API sandboxes); None for CLI sandboxes."""
+    expires_at = now + timedelta(hours=hours)
     with conn.transaction():
-        tenant = tenants.create(conn, name, pack.name, expires_at, tenant_id)
+        tenant = tenants.create(conn, name, pack.name, expires_at, tenant_id, token_hash)
         seed_catalogue(conn, tenant.id, pack.products, pack.customers, pack.past_orders)
     return tenant
 
@@ -63,11 +65,16 @@ def delete_expired_sandboxes(
 
 def build_sample_eml(pack: BusinessPack, sample: SampleEmail, now: datetime) -> bytes:
     """Build a fresh synthetic sample email with a new Message-ID."""
+    return build_eml(pack, sample.sender_name, sample.sender, sample.subject, sample.body, now)
+
+
+def build_eml(pack: BusinessPack, sender_name: str, sender: str, subject: str, body: str, now: datetime) -> bytes:
+    """Build a synthetic email from a client to the pack's mailbox, with a new Message-ID."""
     message = EmailMessage()
     message["Message-ID"] = f"<sample-{uuid4().hex}@orderdesk.synthetic>"
-    message["From"] = formataddr((sample.sender_name, sample.sender))
+    message["From"] = formataddr((sender_name, sender))
     message["To"] = pack.mailbox
-    message["Subject"] = sample.subject
+    message["Subject"] = subject
     message["Date"] = format_datetime(now)
-    message.set_content(sample.body)
+    message.set_content(body)
     return message.as_bytes()

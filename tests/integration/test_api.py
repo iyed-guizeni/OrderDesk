@@ -1,0 +1,286 @@
+"""The visitor API against real Postgres, with fake LLMs (no network)."""
+
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from orderdesk.api.app import ApiContext, create_app
+from orderdesk.api.session import COOKIE_NAME, hash_token
+from orderdesk.catalogue.backends import ErpBackend
+from orderdesk.config import load_settings
+from orderdesk.db import tenants
+from orderdesk.db.checkpointer import open_checkpointer
+from orderdesk.db.connection import connect
+from orderdesk.db.demo_erp import PostgresDemoErp
+from orderdesk.db.demo_quotations import PostgresDrafts
+from orderdesk.db.product_synonyms import PostgresSynonyms
+from orderdesk.domain.classification import EmailClassification
+from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductInfo
+from orderdesk.jobs.queue import PROCESS_EMAIL
+from orderdesk.jobs.worker import HANDLERS, make_tenant_process_email, run_until_empty
+from orderdesk.profiles.packs import get_pack
+from orderdesk.services.sandbox import delete_sandbox
+from orderdesk.storage import LocalStorage
+from orderdesk.workflow.graph import build_graph
+from orderdesk.workflow.tenant_graph import GraphCache, TenantGraph
+from tests.fakes import FakeLLM
+
+pytestmark = pytest.mark.integration
+
+PROFILE = "Synthetic API-test business."
+HTTPS = "https://testserver"  # the cookie is Secure: the test client only sends it back over https
+
+
+class NoAgent:
+    def bind_tools(self, tools):
+        raise AssertionError("the agent must not run in this test")
+
+
+def _extracted() -> ExtractedOrder:
+    return ExtractedOrder(
+        po_number="DUR-1203",
+        lines=[
+            ExtractedLine(
+                raw_text="3 mitigeurs lavabo Arvea noir mat",
+                quantity=3,
+                unit="piece",
+                product=ProductInfo(kind="named", text="mitigeur lavabo Arvea noir mat", code_as_written="FA21011"),
+            )
+        ],
+    )
+
+
+def _make_opener(storage, saver):
+    def open_graph(conn: psycopg.Connection, tenant_id: int) -> TenantGraph:
+        erp = PostgresDemoErp(conn, tenant_id)
+        drafts = PostgresDrafts(conn, tenant_id)
+        synonyms = PostgresSynonyms(conn, tenant_id)
+        graph = build_graph(
+            FakeLLM(EmailClassification(evidence="Merci de nous préparer", label="new_order", confidence="high")),
+            FakeLLM(_extracted()),
+            FakeLLM(None),
+            NoAgent(),
+            PROFILE,
+            storage,
+            erp,
+            erp,
+            synonyms,
+            drafts,
+            synonyms,
+            checkpointer=saver,
+        )
+        return TenantGraph(graph, ErpBackend("demo", erp, drafts))
+
+    return open_graph
+
+
+class Api:
+    """The app, a controllable clock and the sandboxes created during one test (deleted afterwards)."""
+
+    def __init__(self, conn: psycopg.Connection, database_url: str, storage: LocalStorage) -> None:
+        self.conn = conn
+        self.database_url = database_url
+        self.saver = open_checkpointer(database_url)
+        self.now = datetime.now(UTC)
+        self.opener = _make_opener(storage, self.saver)
+        context = ApiContext(
+            settings=replace(load_settings(), erp_backend="demo"),
+            pack=get_pack("rivalia"),
+            storage=storage,
+            checkpointer=self.saver,
+            open_graph=self.opener,
+            clock=lambda: self.now,
+        )
+        self.app = create_app(context)
+        self.sandbox_ids: list[int] = []
+
+    def client(self) -> TestClient:
+        return TestClient(self.app, base_url=HTTPS)
+
+    def new_sandbox(self) -> TestClient:
+        client = self.client()
+        response = client.post("/api/sandboxes")
+        assert response.status_code == 201
+        self.sandbox_ids.append(response.json()["id"])
+        return client
+
+    def run_worker(self, tenant_id: int) -> None:
+        worker_conn = connect(self.database_url)
+        graphs = GraphCache(self.opener, worker_conn)
+        try:
+            handlers = {**HANDLERS, PROCESS_EMAIL: make_tenant_process_email(graphs)}
+            run_until_empty(self.conn, "api-test-worker", handlers, [tenant_id])
+        finally:
+            graphs.close()
+            worker_conn.close()
+
+    def close(self) -> None:
+        for tenant_id in self.sandbox_ids:
+            if tenants.get(self.conn, tenant_id) is not None:
+                delete_sandbox(self.conn, self.saver, tenant_id)
+        self.saver.conn.close()
+
+
+@pytest.fixture
+def api(conn: psycopg.Connection, database_url: str, storage: LocalStorage) -> Iterator[Api]:
+    api = Api(conn, database_url, storage)
+    try:
+        yield api
+    finally:
+        api.close()
+
+
+def test_without_a_cookie_every_sandbox_endpoint_is_401(api: Api) -> None:
+    client = api.client()
+    assert client.get("/api/sandbox").status_code == 401
+    assert client.get("/api/emails").status_code == 401
+    assert client.get("/api/reviews").status_code == 401
+    assert client.post("/api/mailbox/send", json={"sample": "fr-order"}).status_code == 401
+    assert client.post("/api/reviews/1/approve", json={}).status_code == 401
+    assert client.get("/api/erp/quotations").status_code == 401
+
+
+def test_create_sets_a_secure_httponly_cookie_and_stores_only_its_hash(api: Api) -> None:
+    client = api.client()
+    response = client.post("/api/sandboxes")
+    assert response.status_code == 201
+    api.sandbox_ids.append(response.json()["id"])
+
+    header = response.headers["set-cookie"].lower()
+    assert "httponly" in header and "secure" in header and "samesite=lax" in header
+    assert "max-age=86400" in header
+
+    token = client.cookies[COOKIE_NAME]
+    stored = api.conn.execute("SELECT token_hash FROM tenants WHERE id = %s", (response.json()["id"],)).fetchone()
+    assert stored == (hash_token(token),)
+    assert token not in stored
+
+
+def test_a_new_sandbox_expires_after_24_hours_with_the_pack_data(api: Api) -> None:
+    client = api.new_sandbox()
+    sandbox = client.get("/api/sandbox").json()
+    assert sandbox["pack"] == "rivalia"
+    assert datetime.fromisoformat(sandbox["expires_at"]) == api.now + timedelta(hours=24)
+    assert PostgresDemoErp(api.conn, sandbox["id"]).product_count() == 16
+    assert {sample["key"] for sample in client.get("/api/samples").json()} >= {"fr-order", "en-codes"}
+
+
+def test_creating_again_from_the_same_browser_returns_the_same_sandbox(api: Api) -> None:
+    client = api.new_sandbox()
+    again = client.post("/api/sandboxes")
+    assert again.status_code == 200
+    assert again.json()["id"] == api.sandbox_ids[0]
+
+
+def test_an_unknown_cookie_is_401(api: Api) -> None:
+    client = api.client()
+    client.cookies.set(COOKIE_NAME, "forged-token", domain="testserver")
+    assert client.get("/api/sandbox").status_code == 401
+
+
+def test_an_expired_sandbox_is_401(api: Api) -> None:
+    client = api.new_sandbox()
+    api.now += timedelta(hours=24, seconds=1)
+    assert client.get("/api/sandbox").status_code == 401
+
+
+def test_sandboxes_cannot_see_or_act_on_each_other(api: Api) -> None:
+    alice, bob = api.new_sandbox(), api.new_sandbox()
+    sent = alice.post("/api/mailbox/send", json={"sample": "fr-order"})
+    assert sent.status_code == 202
+    email_id = sent.json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+
+    assert len(alice.get("/api/emails").json()) == 1
+    assert bob.get("/api/emails").json() == []
+    assert bob.get("/api/reviews").json() == []
+    assert bob.get(f"/api/reviews/{email_id}").status_code == 404
+    assert bob.post(f"/api/reviews/{email_id}/approve", json={}).status_code == 409
+    assert alice.get(f"/api/reviews/{email_id}").status_code == 200
+
+
+def test_send_refuses_unknown_samples_and_unknown_senders(api: Api) -> None:
+    client = api.new_sandbox()
+    assert client.post("/api/mailbox/send", json={"sample": "nope"}).status_code == 404
+    stranger = {"sender": "someone@elsewhere.example", "subject": "Hi", "body": "2 FA21010"}
+    assert client.post("/api/mailbox/send", json=stranger).status_code == 422
+    both = {"sample": "fr-order", "body": "and this"}
+    assert client.post("/api/mailbox/send", json=both).status_code == 422
+
+
+def test_a_free_text_email_from_a_client_is_received(api: Api) -> None:
+    client = api.new_sandbox()
+    email = {"sender": "orders@bathhouse-supply.example", "subject": "Order", "body": "Please send FA21020 x2."}
+    sent = client.post("/api/mailbox/send", json=email)
+    assert sent.status_code == 202 and sent.json()["status"] == "new"
+    [listed] = client.get("/api/emails").json()
+    assert listed["from_name"] == "Bathhouse Supply"
+    assert listed["subject"] == "Order"
+    assert listed["job_status"] == "pending"
+
+
+def test_the_whole_demo_path_over_http(api: Api) -> None:
+    client = api.new_sandbox()
+    email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+
+    [listed] = client.get("/api/emails").json()
+    assert (listed["job_status"], listed["workflow_status"]) == ("done", "waiting_review")
+    assert [review["email_id"] for review in client.get("/api/reviews").json()] == [email_id]
+
+    review = client.get(f"/api/reviews/{email_id}").json()
+    assert review["draft"]["po_number"] == "DUR-1203"
+    assert review["draft"]["total"] == 477.0
+
+    approved = client.post(f"/api/reviews/{email_id}/approve", json={"changes": [{"line_index": 0, "quantity": 4}]})
+    assert approved.status_code == 200
+    body = approved.json()
+    assert body["outcome"] == "approved" and body["reply_waiting"] is True
+    assert body["erp_quotation_id"].startswith("DRAFT-")
+
+    [quotation] = client.get("/api/erp/quotations").json()
+    assert quotation["id"] == body["erp_quotation_id"]
+    assert quotation["customer"] == "Plomberie Durand"
+    assert quotation["client_ref"] == "DUR-1203"
+    assert quotation["lines"] == [
+        {"code": "FA21011", "name": "Mitigeur lavabo Arvea", "finish": "noir mat", "quantity": 4.0, "unit_price": 159.0}
+    ]
+    assert quotation["total"] == 636.0
+
+    [reply] = client.get("/api/replies").json()
+    assert reply["email_id"] == email_id and reply["status"] == "waiting"
+    sent = client.post(f"/api/replies/{email_id}/send", json={"text": "Bonjour, c'est noté. Rivalia"})
+    assert sent.status_code == 200 and sent.json()["outcome"] == "sent"
+    assert client.get(f"/api/replies/{email_id}").json()["final_body"] == "Bonjour, c'est noté. Rivalia"
+
+    [listed] = client.get("/api/emails").json()
+    assert (listed["workflow_status"], listed["reply_status"]) == ("approved", "sent")
+    assert client.post(f"/api/reviews/{email_id}/approve", json={}).status_code == 409
+    assert client.post(f"/api/replies/{email_id}/send", json={}).status_code == 409
+
+
+def test_reject_without_notifying_ends_with_no_reply(api: Api) -> None:
+    client = api.new_sandbox()
+    email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+    rejected = client.post(f"/api/reviews/{email_id}/reject", json={"reason": "duplicate"})
+    assert rejected.status_code == 200 and rejected.json()["outcome"] == "rejected"
+    assert client.get("/api/replies").json() == []
+    assert client.get("/api/erp/quotations").json() == []
+
+
+def test_delete_removes_the_sandbox_and_the_cookie(api: Api) -> None:
+    client = api.new_sandbox()
+    tenant_id = api.sandbox_ids[0]
+    client.post("/api/mailbox/send", json={"sample": "fr-order"})
+    api.run_worker(tenant_id)
+
+    deleted = client.delete("/api/sandbox")
+    assert deleted.status_code == 204
+    assert tenants.get(api.conn, tenant_id) is None
+    assert api.conn.execute("SELECT count(*) FROM emails WHERE tenant_id = %s", (tenant_id,)).fetchone() == (0,)
+    assert client.get("/api/sandbox").status_code == 401

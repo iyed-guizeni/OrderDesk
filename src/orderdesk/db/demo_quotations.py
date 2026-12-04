@@ -75,3 +75,22 @@ class PostgresDrafts:
         ]
         request = QuotationRequest(origin=row[0], customer_id=row[1], client_ref=row[2], lines=lines)
         return request, row[3]
+
+    def list_quotations(self, limit: int) -> list[tuple[str, QuotationRequest, str]]:
+        """The tenant's newest draft quotations: (quotation id, request, state)."""
+        rows = self.conn.execute(
+            """
+            SELECT id FROM demo_quotations
+            WHERE tenant_id = %s
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s
+            """,
+            (self.tenant_id, limit),
+        ).fetchall()
+        result: list[tuple[str, QuotationRequest, str]] = []
+        for (row_id,) in rows:
+            quotation_id = f"{DRAFT_PREFIX}-{int(row_id):04d}"
+            stored = self.get_quotation(quotation_id)
+            if stored is not None:
+                result.append((quotation_id, *stored))
+        return result

@@ -22,12 +22,14 @@ class ErpBackend:
             self.catalogue.close()
 
 
-def open_erp_backend(settings: Settings, conn: psycopg.Connection) -> ErpBackend:
+def open_erp_backend(settings: Settings, conn: psycopg.Connection, tenant_id: int | None = None) -> ErpBackend:
+    """The ERP for one tenant (default: TENANT_ID). Odoo is one company, so tenant_id only selects demo data."""
     if settings.erp_backend == "odoo":
         odoo = load_odoo_settings()
         adapter = OdooAdapter(OdooClient(odoo.url, odoo.database, odoo.api_key))
         return ErpBackend("odoo", adapter, adapter)
-    erp = PostgresDemoErp(conn, settings.tenant_id)
+    tenant = settings.tenant_id if tenant_id is None else tenant_id
+    erp = PostgresDemoErp(conn, tenant)
     if erp.product_count() == 0:
-        raise RuntimeError(f"tenant {settings.tenant_id} has no demo products: run scripts/seed_demo_erp.py")
-    return ErpBackend("demo", erp, PostgresDrafts(conn, settings.tenant_id))
+        raise RuntimeError(f"tenant {tenant} has no demo products: run scripts/seed_demo_erp.py")
+    return ErpBackend("demo", erp, PostgresDrafts(conn, tenant))

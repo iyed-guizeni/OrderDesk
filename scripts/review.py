@@ -5,7 +5,6 @@ from pathlib import Path
 
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
-from orderdesk.catalogue.backends import open_erp_backend
 from orderdesk.config import load_settings
 from orderdesk.db import client_replies
 from orderdesk.db.checkpointer import open_checkpointer
@@ -13,13 +12,11 @@ from orderdesk.db.connection import connect
 from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.email_workflows import get as get_workflow
 from orderdesk.db.email_workflows import list_waiting_review
-from orderdesk.db.product_synonyms import PostgresSynonyms
-from orderdesk.profiles.packs import get_pack
 from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import parse_changes, pending_draft, submit_review
 from orderdesk.storage import LocalStorage
 from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
-from orderdesk.workflow.app import build_app_graph
+from orderdesk.workflow.tenant_graph import make_graph_opener
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -123,20 +120,12 @@ def main() -> int:
     checkpointer = open_checkpointer(settings.database_url)
     adapter_conn = connect(settings.database_url)
     tracing_client = make_tracing_client() if workflow_tracing_enabled() else None
-    backend = None
+    opened = None
     try:
-        backend = open_erp_backend(settings, adapter_conn)
-        pack = get_pack(settings.business_pack)
+        opened = make_graph_opener(settings, storage, checkpointer)(adapter_conn, settings.tenant_id)
+        graph = opened.graph
+        backend = opened.backend
         drafts = backend.writer if isinstance(backend.writer, PostgresDrafts) else None
-        synonyms = PostgresSynonyms(adapter_conn, settings.tenant_id)
-        graph = build_app_graph(
-            storage,
-            backend.catalogue,
-            checkpointer,
-            backend.writer,
-            synonyms,
-            profile=pack.profile,
-        )
         with connect(settings.database_url) as conn:
             if args.command == "list":
                 runs = list_waiting_review(conn, settings.tenant_id)
@@ -203,8 +192,8 @@ def main() -> int:
                 print(f"reply waiting: scripts/review.py reply-show {args.email_id}")
             return 0 if result.outcome in {"approved", "rejected"} else 1
     finally:
-        if backend is not None:
-            backend.close()
+        if opened is not None:
+            opened.close()
         adapter_conn.close()
         checkpointer.conn.close()
         if tracing_client is not None:

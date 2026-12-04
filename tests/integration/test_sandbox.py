@@ -28,7 +28,7 @@ def test_create_sandbox_seeds_the_pack(conn: psycopg.Connection, storage: LocalS
     pack = get_pack("rivalia")
     tenant = create_sandbox(conn, pack, "Sandbox", now, tenant_id=TEST_TENANT)
     assert tenant.pack == "rivalia"
-    assert tenant.expires_at == now + timedelta(days=7)
+    assert tenant.expires_at == now + timedelta(hours=24)
     erp = PostgresDemoErp(conn, TEST_TENANT)
     assert erp.product_count() == 16
     customer = erp.find_customer("orders@bathhouse-supply.example")
@@ -85,8 +85,8 @@ def test_delete_sandbox_refuses_non_sandboxes(conn: psycopg.Connection) -> None:
 def test_delete_expired_sandboxes_only_deletes_expired(conn: psycopg.Connection) -> None:
     now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
     pack = get_pack("rivalia")
-    expired = create_sandbox(conn, pack, "Expired", now - timedelta(days=8), 7, tenant_id=TEST_TENANT)
-    future = create_sandbox(conn, pack, "Future", now, 7, tenant_id=OTHER_TEST_TENANT)
+    expired = create_sandbox(conn, pack, "Expired", now - timedelta(hours=25), 24, tenant_id=TEST_TENANT)
+    future = create_sandbox(conn, pack, "Future", now, 24, tenant_id=OTHER_TEST_TENANT)
 
     deleted = delete_expired_sandboxes(conn, FakeThreadDeleter(), now)
     assert deleted == [TEST_TENANT]

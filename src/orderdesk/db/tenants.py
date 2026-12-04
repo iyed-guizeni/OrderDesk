@@ -23,24 +23,25 @@ def create(
     pack: str,
     expires_at: datetime | None,
     tenant_id: int | None = None,
+    token_hash: str | None = None,
 ) -> Tenant:
     if tenant_id is None:
         row = conn.execute(
             f"""
-            INSERT INTO tenants (name, pack, expires_at)
-            VALUES (%s, %s, %s)
+            INSERT INTO tenants (name, pack, expires_at, token_hash)
+            VALUES (%s, %s, %s, %s)
             RETURNING {_COLUMNS}
             """,
-            (name, pack, expires_at),
+            (name, pack, expires_at, token_hash),
         ).fetchone()
     else:
         row = conn.execute(
             f"""
-            INSERT INTO tenants (id, name, pack, expires_at)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO tenants (id, name, pack, expires_at, token_hash)
+            VALUES (%s, %s, %s, %s, %s)
             RETURNING {_COLUMNS}
             """,
-            (tenant_id, name, pack, expires_at),
+            (tenant_id, name, pack, expires_at, token_hash),
         ).fetchone()
     return Tenant.model_validate(dict(zip(Tenant.model_fields, row, strict=True)))
 
@@ -49,6 +50,17 @@ def get(conn: psycopg.Connection, tenant_id: int) -> Tenant | None:
     row = conn.execute(
         f"SELECT {_COLUMNS} FROM tenants WHERE id = %s",
         (tenant_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return Tenant.model_validate(dict(zip(Tenant.model_fields, row, strict=True)))
+
+
+def find_by_token_hash(conn: psycopg.Connection, token_hash: str) -> Tenant | None:
+    """The sandbox a browser's session token belongs to (expired ones included: the caller checks)."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM tenants WHERE token_hash = %s",
+        (token_hash,),
     ).fetchone()
     if row is None:
         return None
