@@ -27,12 +27,16 @@ def _parser() -> argparse.ArgumentParser:
     show = commands.add_parser("show", help="show a draft and current review errors")
     show.add_argument("email_id", type=int)
 
-    approve = commands.add_parser("approve", help="approve a draft, optionally editing lines")
-    approve.add_argument("email_id", type=int)
-    approve.add_argument("--reviewer", required=True)
-    approve.add_argument("--code", action="append", default=[])
-    approve.add_argument("--qty", action="append", default=[])
-    approve.add_argument("--remove", action="append", default=[])
+    for name, text in (
+        ("approve", "approve a draft, optionally editing lines"),
+        ("submit", "keep line changes and leave the draft for someone else's approval"),
+    ):
+        edit = commands.add_parser(name, help=text)
+        edit.add_argument("email_id", type=int)
+        edit.add_argument("--reviewer", required=True)
+        edit.add_argument("--code", action="append", default=[])
+        edit.add_argument("--qty", action="append", default=[])
+        edit.add_argument("--remove", action="append", default=[])
 
     reject = commands.add_parser("reject", help="reject a draft")
     reject.add_argument("email_id", type=int)
@@ -109,7 +113,7 @@ def main() -> int:
     parser = _parser()
     args = parser.parse_args()
     changes: list[dict] = []
-    if args.command == "approve":
+    if args.command in {"approve", "submit"}:
         try:
             changes = parse_changes(args.code, args.qty, args.remove)
         except ValueError as error:
@@ -168,8 +172,8 @@ def main() -> int:
                     print(f"  {error}")
                 return 0 if result.outcome in {"sent", "discarded"} else 1
 
-            if args.command == "approve":
-                decision = {"action": "approve", "reviewer": args.reviewer, "changes": changes}
+            if args.command in {"approve", "submit"}:
+                decision = {"action": args.command, "reviewer": args.reviewer, "changes": changes}
             else:
                 decision = {
                     "action": "reject",
@@ -190,7 +194,9 @@ def main() -> int:
                 print(f"Draft quotation: {result.erp_quotation_id}")
             if result.reply_waiting:
                 print(f"reply waiting: scripts/review.py reply-show {args.email_id}")
-            return 0 if result.outcome in {"approved", "rejected"} else 1
+            if result.submitted_by is not None:
+                print(f"submitted by {result.submitted_by}: waiting for someone else's approval")
+            return 0 if result.outcome in {"approved", "rejected", "submitted"} else 1
     finally:
         if opened is not None:
             opened.close()

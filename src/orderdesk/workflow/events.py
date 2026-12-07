@@ -74,7 +74,12 @@ def node_facts(node: str, update: dict) -> dict:
         return _draft_facts(update.get("draft_order"))
     if node == "review":
         decision = update.get("review_decision")
-        facts = {"decision": _get(decision, "action"), "changes": len(_get(decision, "changes") or [])}
+        facts = {
+            "decision": _get(decision, "action"),
+            "changes": len(_get(decision, "changes") or []),
+            "by": _get(decision, "reviewer"),
+            "role": _get(decision, "role"),
+        }
         approved = update.get("approved_order")
         if approved is not None:
             facts["total"] = _get(approved, "total")
@@ -93,6 +98,17 @@ def node_facts(node: str, update: dict) -> dict:
     if node == "reply_gate":
         return {"decision": _get(update.get("reply_decision"), "action")}
     return {}
+
+
+def waiting_facts(node: str, value: Any) -> dict:
+    """A human gate: which one, who submitted changes for approval, and how many problems the last answer had."""
+    facts: dict = {"gate": GATES.get(node, node)}
+    if isinstance(value, dict):
+        if value.get("submitted_by"):
+            facts["submitted_by"] = value["submitted_by"]
+        if value.get("errors"):
+            facts["refused"] = len(value["errors"])
+    return facts
 
 
 def tool_call_facts(chunk: dict) -> dict:
@@ -137,7 +153,7 @@ def stream_graph(graph, graph_input, config: dict, sink: EventSink) -> bool:
             sink("node_failed", name, {}, ms)
         elif chunk.get("interrupts"):
             paused = True
-            sink("waiting", name, {"gate": GATES.get(name, name)}, ms)
+            sink("waiting", name, waiting_facts(name, chunk["interrupts"][0].get("value")), ms)
         else:
             sink("node_finished", name, node_facts(name, chunk.get("result") or {}), ms)
     if not paused:

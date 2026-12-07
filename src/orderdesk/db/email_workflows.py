@@ -11,7 +11,7 @@ from orderdesk.domain.workflow_run import WorkflowRun, thread_id_for
 REVIEW_CLAIM_STALE_AFTER = timedelta(minutes=10)
 
 _WORKFLOW_COLUMNS = """
-email_id, tenant_id, thread_id, status, trace_id, erp_quotation_id, reviewer, created_at, updated_at
+email_id, tenant_id, thread_id, status, trace_id, erp_quotation_id, reviewer, created_at, updated_at, submitted_by
 """
 
 
@@ -105,14 +105,17 @@ def finish_review(
     status: Literal["approved", "rejected", "waiting_review"],
     reviewer: str | None,
     erp_quotation_id: str | None,
+    submitted_by: str | None = None,
 ) -> None:
+    """submitted_by=None keeps the stored value (a later approval does not erase who submitted)."""
     cursor = conn.execute(
         """
         UPDATE email_workflows
-        SET status = %s, reviewer = %s, erp_quotation_id = %s, updated_at = now()
+        SET status = %s, reviewer = %s, erp_quotation_id = %s,
+            submitted_by = COALESCE(%s, submitted_by), updated_at = now()
         WHERE tenant_id = %s AND email_id = %s
         """,
-        (status, reviewer, erp_quotation_id, tenant_id, email_id),
+        (status, reviewer, erp_quotation_id, submitted_by, tenant_id, email_id),
     )
     if cursor.rowcount != 1:
         raise LookupError(f"workflow for email {email_id} not found for tenant {tenant_id}")

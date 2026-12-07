@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orderdesk.domain.persona import Role
+
 Language = Literal["fr", "en"]
 ReplyKind = Literal["confirmation", "rejection"]
 MAX_REPLY_CHARS = 5_000
@@ -40,6 +42,7 @@ class ReplyDecision(BaseModel):
     action: Literal["send", "discard"]
     reviewer: str = Field(min_length=1)
     text: str | None = None
+    role: Role | None = None  # for the audit log; None: an operator tool (the CLI)
 
 
 class StoredReply(BaseModel):

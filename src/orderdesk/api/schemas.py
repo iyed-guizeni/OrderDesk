@@ -1,5 +1,7 @@
 """Request bodies. Everything a visitor sends is checked here first; the workflow checks it again (checks/order.py)."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from orderdesk.domain.reply import MAX_REPLY_CHARS
@@ -10,6 +12,8 @@ MAX_EMAIL_BODY_CHARS = 5_000
 MAX_COMMENT_CHARS = 1_000
 MAX_CODE_CHARS = 64
 MAX_LINE_CHANGES = 100
+
+PersonaKey = Literal["lea", "marc"]  # the keys of profiles/personas.py DEMO_PERSONAS
 
 
 class SendEmailIn(BaseModel):
@@ -51,8 +55,11 @@ class LineChangeIn(BaseModel):
 
 
 class ApproveIn(BaseModel):
+    """Also the body of a submit: the changes are kept and the draft waits for someone else's decision."""
+
     model_config = ConfigDict(extra="forbid")
 
+    persona: PersonaKey
     changes: list[LineChangeIn] = Field(default=[], max_length=MAX_LINE_CHANGES)
 
     @model_validator(mode="after")
@@ -66,6 +73,7 @@ class ApproveIn(BaseModel):
 class RejectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    persona: PersonaKey
     reason: RejectReason
     comment: str | None = Field(default=None, max_length=MAX_COMMENT_CHARS)
     notify_client: bool | None = None
@@ -76,4 +84,11 @@ class SendReplyIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    persona: PersonaKey
     text: str | None = Field(default=None, min_length=1, max_length=MAX_REPLY_CHARS)
+
+
+class DiscardReplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona: PersonaKey

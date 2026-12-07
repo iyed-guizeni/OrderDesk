@@ -6,7 +6,7 @@ from langgraph.types import Command
 from langsmith import Client
 from pydantic import BaseModel, ConfigDict
 
-from orderdesk.db import client_replies, email_workflows, events
+from orderdesk.db import audit, client_replies, email_workflows, events
 from orderdesk.domain.reply import ReplyDecision, ReplyDraft
 from orderdesk.services.review import as_model, pending_interrupt
 from orderdesk.tracing import workflow_trace
@@ -70,7 +70,12 @@ def submit_reply(
         raise RuntimeError("the reply gate finished without a decision")
     if applied.action == "send":
         body = applied.text if applied.text is not None else draft.body
-        client_replies.finish(conn, tenant_id, email_id, "sent", applied.reviewer, body)
+        with conn.transaction():
+            client_replies.finish(conn, tenant_id, email_id, "sent", applied.reviewer, body)
+            details = {"edited": applied.text is not None, "language": draft.language}
+            audit.record(conn, tenant_id, email_id, applied.reviewer, applied.role, "reply_sent", details)
         return ReplyResult(outcome="sent", body=body, finished_earlier_decision=finished_earlier)
-    client_replies.finish(conn, tenant_id, email_id, "discarded", applied.reviewer, None)
+    with conn.transaction():
+        client_replies.finish(conn, tenant_id, email_id, "discarded", applied.reviewer, None)
+        audit.record(conn, tenant_id, email_id, applied.reviewer, applied.role, "reply_discarded")
     return ReplyResult(outcome="discarded", finished_earlier_decision=finished_earlier)

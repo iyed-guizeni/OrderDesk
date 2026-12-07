@@ -115,7 +115,13 @@ def test_the_resumed_review_reports_the_write_and_the_reply_gate() -> None:
     paused = stream_graph(graph, Command(resume={"action": "approve", "reviewer": "r"}), _config("events-resume"), sink)
 
     assert paused is True
-    assert sink.facts("node_finished", "review") == {"decision": "approve", "changes": 0, "total": 200.0}
+    assert sink.facts("node_finished", "review") == {
+        "decision": "approve",
+        "changes": 0,
+        "total": 200.0,
+        "by": "r",
+        "role": None,
+    }
     assert sink.facts("node_finished", "write_draft")["quotation"].startswith("DRAFT-")
     assert sink.facts("node_finished", "draft_reply") == {
         "language": "fr",

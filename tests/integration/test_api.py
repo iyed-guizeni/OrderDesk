@@ -34,6 +34,7 @@ pytestmark = pytest.mark.integration
 
 PROFILE = "Synthetic API-test business."
 HTTPS = "https://testserver"  # the cookie is Secure: the test client only sends it back over https
+LEA, MARC = {"persona": "lea"}, {"persona": "marc"}  # sales assistant (limit 1,000 €), sales manager
 
 
 class NoAgent:
@@ -142,7 +143,7 @@ def test_without_a_cookie_every_sandbox_endpoint_is_401(api: Api) -> None:
     assert client.get("/api/emails").status_code == 401
     assert client.get("/api/reviews").status_code == 401
     assert client.post("/api/mailbox/send", json={"sample": "fr-order"}).status_code == 401
-    assert client.post("/api/reviews/1/approve", json={}).status_code == 401
+    assert client.post("/api/reviews/1/approve", json=LEA).status_code == 401
     assert client.get("/api/erp/quotations").status_code == 401
 
 
@@ -201,7 +202,7 @@ def test_sandboxes_cannot_see_or_act_on_each_other(api: Api) -> None:
     assert bob.get("/api/emails").json() == []
     assert bob.get("/api/reviews").json() == []
     assert bob.get(f"/api/reviews/{email_id}").status_code == 404
-    assert bob.post(f"/api/reviews/{email_id}/approve", json={}).status_code == 409
+    assert bob.post(f"/api/reviews/{email_id}/approve", json=MARC).status_code == 409
     assert alice.get(f"/api/reviews/{email_id}").status_code == 200
 
 
@@ -238,7 +239,9 @@ def test_the_whole_demo_path_over_http(api: Api) -> None:
     assert review["draft"]["po_number"] == "DUR-1203"
     assert review["draft"]["total"] == 477.0
 
-    approved = client.post(f"/api/reviews/{email_id}/approve", json={"changes": [{"line_index": 0, "quantity": 4}]})
+    approved = client.post(
+        f"/api/reviews/{email_id}/approve", json={**LEA, "changes": [{"line_index": 0, "quantity": 4}]}
+    )
     assert approved.status_code == 200
     body = approved.json()
     assert body["outcome"] == "approved" and body["reply_waiting"] is True
@@ -255,21 +258,21 @@ def test_the_whole_demo_path_over_http(api: Api) -> None:
 
     [reply] = client.get("/api/replies").json()
     assert reply["email_id"] == email_id and reply["status"] == "waiting"
-    sent = client.post(f"/api/replies/{email_id}/send", json={"text": "Bonjour, c'est noté. Rivalia"})
+    sent = client.post(f"/api/replies/{email_id}/send", json={**LEA, "text": "Bonjour, c'est noté. Rivalia"})
     assert sent.status_code == 200 and sent.json()["outcome"] == "sent"
     assert client.get(f"/api/replies/{email_id}").json()["final_body"] == "Bonjour, c'est noté. Rivalia"
 
     [listed] = client.get("/api/emails").json()
     assert (listed["workflow_status"], listed["reply_status"]) == ("approved", "sent")
-    assert client.post(f"/api/reviews/{email_id}/approve", json={}).status_code == 409
-    assert client.post(f"/api/replies/{email_id}/send", json={}).status_code == 409
+    assert client.post(f"/api/reviews/{email_id}/approve", json=MARC).status_code == 409
+    assert client.post(f"/api/replies/{email_id}/send", json=MARC).status_code == 409
 
 
 def test_reject_without_notifying_ends_with_no_reply(api: Api) -> None:
     client = api.new_sandbox()
     email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
     api.run_worker(api.sandbox_ids[0])
-    rejected = client.post(f"/api/reviews/{email_id}/reject", json={"reason": "duplicate"})
+    rejected = client.post(f"/api/reviews/{email_id}/reject", json={**MARC, "reason": "duplicate"})
     assert rejected.status_code == 200 and rejected.json()["outcome"] == "rejected"
     assert client.get("/api/replies").json() == []
     assert client.get("/api/erp/quotations").json() == []
@@ -361,14 +364,106 @@ def test_review_and_reply_actions_add_their_events(api: Api) -> None:
     api.run_worker(api.sandbox_ids[0])
     before = read_events(client)[-1]["seq"]
 
-    quotation = client.post(f"/api/reviews/{email_id}/approve", json={}).json()["erp_quotation_id"]
+    quotation = client.post(f"/api/reviews/{email_id}/approve", json=LEA).json()["erp_quotation_id"]
     after_review = read_events(client, last_event_id=before)
     finished = {e["node"]: e["facts"] for e in after_review if e["type"] == "node_finished"}
-    assert finished["review"] == {"decision": "approve", "changes": 0, "total": 477.0}
+    assert finished["review"] == {
+        "decision": "approve",
+        "changes": 0,
+        "total": 477.0,
+        "by": "Léa",
+        "role": "sales_assistant",
+    }
     assert finished["write_draft"] == {"quotation": quotation}
     assert (after_review[-1]["type"], after_review[-1]["node"]) == ("waiting", "reply_gate")
 
-    client.post(f"/api/replies/{email_id}/send", json={})
+    client.post(f"/api/replies/{email_id}/send", json=LEA)
     last = read_events(client, last_event_id=after_review[-1]["seq"])
     assert last[-2]["facts"] == {"decision": "send"}
     assert last[-1]["type"] == "finished"
+
+
+# --- personas, approval limit, four-eyes, audit (the fr-order sample: FA21011 at 159.00) ---
+
+
+def _waiting_review(api: Api) -> tuple[TestClient, int]:
+    client = api.new_sandbox()
+    email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+    return client, email_id
+
+
+def _audit(client: TestClient, email_id: int) -> list[tuple[str, str, str | None]]:
+    return [(e["actor"], e["action"], e["role"]) for e in client.get(f"/api/reviews/{email_id}/audit").json()]
+
+
+def test_personas_lists_the_role_switcher(api: Api) -> None:
+    body = api.new_sandbox().get("/api/personas").json()
+
+    assert body["four_eyes_above"] == 1_000.0
+    assert [(p["key"], p["role"], p["approval_limit"]) for p in body["personas"]] == [
+        ("lea", "sales_assistant", 1_000.0),
+        ("marc", "sales_manager", None),
+    ]
+
+
+def test_a_decision_without_a_known_persona_is_422(api: Api) -> None:
+    client, email_id = _waiting_review(api)
+
+    assert client.post(f"/api/reviews/{email_id}/approve", json={}).status_code == 422
+    assert client.post(f"/api/reviews/{email_id}/approve", json={"persona": "root"}).status_code == 422
+    assert client.get(f"/api/reviews/{email_id}").status_code == 200  # still waiting, nothing decided
+
+
+def test_the_assistant_submits_above_her_limit_and_the_manager_approves(api: Api) -> None:
+    client, email_id = _waiting_review(api)
+    seven = {"changes": [{"line_index": 0, "quantity": 7}]}  # 7 x 159 = 1,113.00
+
+    refused = client.post(f"/api/reviews/{email_id}/approve", json={**LEA, **seven})
+    assert refused.status_code == 422
+    assert "above your approval limit" in " ".join(refused.json()["errors"])
+
+    submitted = client.post(f"/api/reviews/{email_id}/submit", json={**LEA, **seven})
+    assert submitted.status_code == 200
+    assert submitted.json()["outcome"] == "submitted" and submitted.json()["submitted_by"] == "Léa"
+    review = client.get(f"/api/reviews/{email_id}").json()
+    assert review["submitted_by"] == "Léa" and review["draft"]["total"] == 1_113.0
+    assert client.get("/api/reviews").json()[0]["submitted_by"] == "Léa"
+
+    changed = client.post(f"/api/reviews/{email_id}/approve", json={**MARC, **seven})
+    assert changed.status_code == 422
+    assert "four-eyes" in " ".join(changed.json()["errors"])
+
+    approved = client.post(f"/api/reviews/{email_id}/approve", json=MARC)
+    assert approved.status_code == 200 and approved.json()["outcome"] == "approved"
+    [quotation] = client.get("/api/erp/quotations").json()
+    assert quotation["total"] == 1_113.0
+
+    client.post(f"/api/replies/{email_id}/discard", json=LEA)
+    assert _audit(client, email_id) == [
+        ("Léa", "refused", "sales_assistant"),
+        ("Léa", "submitted", "sales_assistant"),
+        ("Marc", "refused", "sales_manager"),
+        ("Marc", "approved", "sales_manager"),
+        ("Léa", "reply_discarded", "sales_assistant"),
+    ]
+
+
+def test_nobody_approves_their_own_submission_above_the_threshold(api: Api) -> None:
+    client, email_id = _waiting_review(api)
+    seven = {"changes": [{"line_index": 0, "quantity": 7}]}
+
+    assert client.post(f"/api/reviews/{email_id}/submit", json={**MARC, **seven}).status_code == 200
+    own = client.post(f"/api/reviews/{email_id}/approve", json=MARC)
+
+    assert own.status_code == 422
+    assert "submitted yourself" in " ".join(own.json()["errors"])
+
+
+def test_the_audit_of_another_sandbox_is_empty(api: Api) -> None:
+    alice, email_id = _waiting_review(api)
+    alice.post(f"/api/reviews/{email_id}/reject", json={**MARC, "reason": "duplicate"})
+    bob = api.new_sandbox()
+
+    assert _audit(alice, email_id) == [("Marc", "rejected", "sales_manager")]
+    assert bob.get(f"/api/reviews/{email_id}/audit").json() == []

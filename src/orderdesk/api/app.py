@@ -15,10 +15,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from langsmith import Client
 
 from orderdesk.api.event_stream import SSE_MAX_SECONDS, event_stream, last_event_id
-from orderdesk.api.schemas import ApproveIn, RejectIn, SendEmailIn, SendReplyIn
+from orderdesk.api.schemas import ApproveIn, DiscardReplyIn, PersonaKey, RejectIn, SendEmailIn, SendReplyIn
 from orderdesk.api.session import COOKIE_NAME, hash_token, looks_like_token, new_token
+from orderdesk.checks.approval import FOUR_EYES_ABOVE
 from orderdesk.config import Settings
-from orderdesk.db import client_replies, tenants
+from orderdesk.db import audit, client_replies, email_workflows, tenants
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_erp import PostgresDemoErp
 from orderdesk.db.demo_quotations import PostgresDrafts
@@ -29,6 +30,7 @@ from orderdesk.domain.pack import BusinessPack
 from orderdesk.intake.service import ingest_email
 from orderdesk.llm.client import AllProvidersFailed
 from orderdesk.profiles.packs import get_pack
+from orderdesk.profiles.personas import DEMO_PERSONAS
 from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import pending_draft, submit_review
 from orderdesk.services.sandbox import (
@@ -43,7 +45,6 @@ from orderdesk.storage import Storage
 from orderdesk.workflow.tenant_graph import GraphOpener
 
 SANDBOX_NAME = "Sandbox"
-SANDBOX_REVIEWER = "sandbox-visitor"  # replaced by the acting persona in batch 12
 ERP_LIST_LIMIT = 50
 
 
@@ -122,6 +123,18 @@ def _sandbox_out(tenant: Tenant) -> dict:
     return {"id": tenant.id, "pack": tenant.pack, "mailbox": pack.mailbox, "expires_at": tenant.expires_at}
 
 
+def _acting(persona: PersonaKey) -> dict:
+    """Who decides: the persona the visitor acts as (role switcher). The rules on it are checked in the workflow."""
+    acting = DEMO_PERSONAS[persona]
+    return {"reviewer": acting.name, "role": acting.role, "approval_limit": acting.approval_limit}
+
+
+def _role(persona: PersonaKey) -> dict:
+    """A reply decision has no approval limit: just who and in which role."""
+    acting = DEMO_PERSONAS[persona]
+    return {"reviewer": acting.name, "role": acting.role}
+
+
 router = APIRouter(prefix="/api")
 
 
@@ -165,6 +178,15 @@ def delete(
 ) -> None:
     delete_sandbox(conn, context.checkpointer, tenant.id)
     response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="lax")
+
+
+@router.get("/personas")
+def personas(tenant: Sandbox) -> dict:
+    """The demo personas the visitor can act as, and the four-eyes threshold (for the role switcher)."""
+    return {
+        "personas": [persona.model_dump() for persona in DEMO_PERSONAS.values()],
+        "four_eyes_above": FOUR_EYES_ABOVE,
+    }
 
 
 @router.get("/samples")
@@ -221,7 +243,7 @@ def emails(tenant: Sandbox, conn: Conn) -> list[dict]:
 @router.get("/reviews")
 def reviews(tenant: Sandbox, conn: Conn) -> list[dict]:
     return [
-        {"email_id": run.email_id, "status": run.status, "since": run.created_at}
+        {"email_id": run.email_id, "status": run.status, "since": run.created_at, "submitted_by": run.submitted_by}
         for run in list_waiting_review(conn, tenant.id)
     ]
 
@@ -241,7 +263,19 @@ def review(
     if pending is None:
         raise HTTPException(status_code=404, detail=f"email {email_id} is not waiting for review")
     draft, errors = pending
-    return {"email_id": email_id, "draft": draft.model_dump(mode="json"), "errors": errors}
+    run = email_workflows.get(conn, tenant.id, email_id)
+    return {
+        "email_id": email_id,
+        "draft": draft.model_dump(mode="json"),
+        "errors": errors,
+        "submitted_by": run.submitted_by if run is not None else None,
+    }
+
+
+@router.get("/reviews/{email_id}/audit")
+def review_audit(email_id: int, tenant: Sandbox, conn: Conn) -> list[dict]:
+    """Who submitted, approved, rejected or was refused, and when (the audit trail of one email)."""
+    return [event.model_dump() for event in audit.list_for_email(conn, tenant.id, email_id)]
 
 
 def _decide_review(conn: psycopg.Connection, context: ApiContext, tenant: Tenant, email_id: int, decision: dict):
@@ -265,9 +299,24 @@ def approve(
     conn: Conn,
     context: Ctx,
 ):
+    return _decide_review(conn, context, tenant, email_id, _changes_decision("approve", body))
+
+
+@router.post("/reviews/{email_id}/submit")
+def submit(
+    email_id: int,
+    body: ApproveIn,
+    tenant: Sandbox,
+    conn: Conn,
+    context: Ctx,
+):
+    """Keep the changes and leave the draft waiting for someone else's approval (approval limit, four-eyes)."""
+    return _decide_review(conn, context, tenant, email_id, _changes_decision("submit", body))
+
+
+def _changes_decision(action: str, body: ApproveIn) -> dict:
     changes = [change.model_dump(exclude_defaults=True) for change in body.changes]
-    decision = {"action": "approve", "reviewer": SANDBOX_REVIEWER, "changes": changes}
-    return _decide_review(conn, context, tenant, email_id, decision)
+    return {"action": action, **_acting(body.persona), "changes": changes}
 
 
 @router.post("/reviews/{email_id}/reject")
@@ -278,7 +327,7 @@ def reject(
     conn: Conn,
     context: Ctx,
 ):
-    decision = {"action": "reject", "reviewer": SANDBOX_REVIEWER, "reason": body.reason, "comment": body.comment}
+    decision = {"action": "reject", **_acting(body.persona), "reason": body.reason, "comment": body.comment}
     if body.notify_client is not None:
         decision["notify_client"] = body.notify_client
     return _decide_review(conn, context, tenant, email_id, decision)
@@ -322,7 +371,7 @@ def send_reply(
     conn: Conn,
     context: Ctx,
 ):
-    decision = {"action": "send", "reviewer": SANDBOX_REVIEWER}
+    decision = {"action": "send", **_role(body.persona)}
     if body.text is not None:
         decision["text"] = body.text
     return _decide_reply(conn, context, tenant, email_id, decision)
@@ -331,11 +380,12 @@ def send_reply(
 @router.post("/replies/{email_id}/discard")
 def discard_reply(
     email_id: int,
+    body: DiscardReplyIn,
     tenant: Sandbox,
     conn: Conn,
     context: Ctx,
 ):
-    return _decide_reply(conn, context, tenant, email_id, {"action": "discard", "reviewer": SANDBOX_REVIEWER})
+    return _decide_reply(conn, context, tenant, email_id, {"action": "discard", **_role(body.persona)})
 
 
 @router.get("/erp/quotations")

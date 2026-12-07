@@ -28,3 +28,4 @@ class WorkflowRun(BaseModel):
     reviewer: str | None
     created_at: datetime
     updated_at: datetime
+    submitted_by: str | None = None  # who submitted changes for approval (four-eyes rule)

@@ -10,7 +10,7 @@ from langsmith import Client
 from pydantic import BaseModel, ConfigDict
 
 from orderdesk.checks.review_outcome import review_outcome
-from orderdesk.db import client_replies, email_workflows, events, review_outcomes
+from orderdesk.db import audit, client_replies, email_workflows, events, review_outcomes
 from orderdesk.domain.draft import DraftOrder
 from orderdesk.domain.reply import ReplyDraft
 from orderdesk.domain.resolution import ResolvedOrder
@@ -78,11 +78,12 @@ class ReviewResult(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    outcome: Literal["approved", "rejected", "asked_again", "not_waiting"]
+    outcome: Literal["approved", "rejected", "submitted", "asked_again", "not_waiting"]
     errors: list[str] = []
     erp_quotation_id: str | None = None
     finished_earlier_decision: bool = False
     reply_waiting: bool = False
+    submitted_by: str | None = None  # set when the changes now wait for someone else's approval
 
 
 def pending_interrupt(snapshot) -> dict | None:
@@ -135,6 +136,7 @@ def submit_review(
     if run is None:
         return ReviewResult(outcome="not_waiting")
     reviewer = decision.get("reviewer") if isinstance(decision.get("reviewer"), str) else None
+    role = decision.get("role") if isinstance(decision.get("role"), str) else None
     config = {
         "configurable": {"thread_id": run.thread_id},
         "run_name": "orderdesk_review",
@@ -163,9 +165,22 @@ def submit_review(
 
     final = graph.get_state(config)
     after = pending_interrupt(final)
-    if after is not None and after.get("kind") == "review":
-        email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
-        return ReviewResult(outcome="asked_again", errors=list(after.get("errors", [])))
+    if after is not None and after.get("kind") == "review":  # still waiting: submitted, or refused
+        errors = list(after.get("errors", []))
+        submitted_by = after.get("submitted_by")
+        submitted = decision.get("action") == "submit" and not errors and not finished_earlier
+        with conn.transaction():
+            email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None, submitted_by)
+            if not finished_earlier and reviewer is not None:
+                if submitted:
+                    details = {"total": after["draft"]["total"], "changes": len(decision.get("changes") or [])}
+                    audit.record(conn, tenant_id, email_id, reviewer, role, "submitted", details)
+                else:
+                    details = {"attempted": decision.get("action"), "errors": errors}
+                    audit.record(conn, tenant_id, email_id, reviewer, role, "refused", details)
+        if submitted:
+            return ReviewResult(outcome="submitted", submitted_by=submitted_by)
+        return ReviewResult(outcome="asked_again", errors=errors)
 
     values = final.values
     draft = as_model(DraftOrder, values.get("draft_order"))
@@ -182,6 +197,20 @@ def submit_review(
     with conn.transaction():
         review_outcomes.record(conn, tenant_id, email_id, run.trace_id, applied.reviewer, outcome)
         email_workflows.finish_review(conn, tenant_id, email_id, status, applied.reviewer, quotation_id)
+        audit.record(
+            conn,
+            tenant_id,
+            email_id,
+            applied.reviewer,
+            applied.role,
+            status,
+            {
+                "total": approved.total if approved is not None else None,
+                "changes": len(applied.changes),
+                "reason": applied.reason,
+                "quotation": quotation_id,
+            },
+        )
         enqueue(conn, tenant_id, email_id, kind=SEND_FEEDBACK)
         if reply is not None:
             client_replies.create_waiting(conn, tenant_id, email_id, reply)

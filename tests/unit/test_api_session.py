@@ -79,7 +79,15 @@ def test_line_change_refuses_bad_changes(change: dict) -> None:
 
 def test_a_line_can_be_changed_only_once() -> None:
     with pytest.raises(ValidationError, match="only once"):
-        ApproveIn.model_validate({"changes": [{"line_index": 0, "quantity": 2}, {"line_index": 0, "remove": True}]})
+        ApproveIn.model_validate(
+            {"persona": "lea", "changes": [{"line_index": 0, "quantity": 2}, {"line_index": 0, "remove": True}]}
+        )
+
+
+@pytest.mark.parametrize("persona", [None, "", "root", "Marc"])
+def test_a_decision_needs_a_known_persona(persona: str | None) -> None:
+    with pytest.raises(ValidationError):
+        ApproveIn.model_validate({"persona": persona} if persona is not None else {})
 
 
 def test_a_line_change_dump_keeps_only_what_was_given() -> None:
