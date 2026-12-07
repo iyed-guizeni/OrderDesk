@@ -3,6 +3,7 @@ import os
 import socket
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import psycopg
@@ -12,7 +13,9 @@ from langsmith import Client
 from orderdesk.db import events
 from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, set_trace_id, start
 from orderdesk.intake.repository import load_email_context
-from orderdesk.jobs.queue import DEFAULT_MAX_ATTEMPTS, PROCESS_EMAIL, Job, claim, mark_done, mark_failed
+from orderdesk.jobs.queue import DEFAULT_MAX_ATTEMPTS, PROCESS_EMAIL, Job, claim, mark_done, mark_failed, postpone
+from orderdesk.llm.client import DailyLimitReached
+from orderdesk.services.quotas import next_utc_midnight
 from orderdesk.tracing import workflow_trace
 from orderdesk.workflow.events import stream_graph
 from orderdesk.workflow.state import WorkflowState
@@ -107,6 +110,10 @@ def run_one(
         if handler is None:
             raise ValueError(f"no handler for job kind {job.kind!r}")
         handler(conn, job)
+    except DailyLimitReached:
+        until = next_utc_midnight(datetime.now(UTC))
+        postpone(conn, job, until, "the daily LLM limit is reached")
+        log.warning("tenant %s email %s postponed until %s (daily LLM limit)", job.tenant_id, job.email_id, until)
     except Exception as error:  # noqa: BLE001 - any failure is recorded on the job, the worker keeps going
         status = mark_failed(conn, job, f"{type(error).__name__}: {error}")
         log.warning(

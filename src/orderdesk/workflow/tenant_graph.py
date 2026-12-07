@@ -17,6 +17,7 @@ from orderdesk.config import Settings
 from orderdesk.db import tenants
 from orderdesk.db.product_synonyms import PostgresSynonyms
 from orderdesk.profiles.packs import get_pack
+from orderdesk.services.quotas import make_llm_budget
 from orderdesk.storage import Storage
 from orderdesk.workflow.app import build_app_graph
 
@@ -42,6 +43,9 @@ def tenant_pack_name(conn: psycopg.Connection, tenant_id: int, default_pack: str
 
 
 def make_graph_opener(settings: Settings, storage: Storage, checkpointer: BaseCheckpointSaver) -> GraphOpener:
+    """Every graph it opens counts its LLM calls against the global daily cap (settings.llm_calls_per_day)."""
+    budget = make_llm_budget(settings.database_url, settings.llm_calls_per_day)
+
     def open_graph(conn: psycopg.Connection, tenant_id: int) -> TenantGraph:
         backend = open_erp_backend(settings, conn, tenant_id)
         try:
@@ -53,6 +57,7 @@ def make_graph_opener(settings: Settings, storage: Storage, checkpointer: BaseCh
                 backend.writer,
                 PostgresSynonyms(conn, tenant_id),
                 profile=pack.profile,
+                llm_budget=budget,
             )
         except Exception:
             backend.close()

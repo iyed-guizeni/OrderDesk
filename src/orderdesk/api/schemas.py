@@ -16,6 +16,14 @@ MAX_LINE_CHANGES = 100
 PersonaKey = Literal["lea", "marc"]  # the keys of profiles/personas.py DEMO_PERSONAS
 
 
+class CreateSandboxIn(BaseModel):
+    """captcha: the Turnstile widget's one-time token (ignored while the captcha is off, in local development)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    captcha: str | None = Field(default=None, max_length=2048)
+
+
 class SendEmailIn(BaseModel):
     """Either a prepared sample (`sample`) or a free-text email written by the visitor, playing a client."""
 

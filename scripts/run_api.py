@@ -11,9 +11,11 @@ import uvicorn
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
 from orderdesk.api.app import ApiContext, create_app
+from orderdesk.api.captcha import make_captcha_check
 from orderdesk.config import load_settings
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.profiles.packs import DEFAULT_PACK, PACKS, get_pack
+from orderdesk.services.quotas import IpHasher
 from orderdesk.storage import LocalStorage
 from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
 from orderdesk.workflow.tenant_graph import make_graph_opener
@@ -39,6 +41,8 @@ def main() -> None:
             checkpointer=checkpointer,
             open_graph=make_graph_opener(settings, storage, checkpointer),
             tracing_client=tracing_client,
+            captcha=make_captcha_check(settings.turnstile_secret),
+            hash_ip=IpHasher(settings.ip_hash_secret),
         )
         uvicorn.run(create_app(context), host=args.host, port=args.port)
     finally:

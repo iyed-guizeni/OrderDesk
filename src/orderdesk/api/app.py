@@ -5,7 +5,7 @@ Endpoints are plain `def`: FastAPI runs them in a thread pool, so blocking datab
 """
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -14,12 +14,21 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.responses import JSONResponse, StreamingResponse
 from langsmith import Client
 
+from orderdesk.api.captcha import CaptchaCheck, captcha_off
 from orderdesk.api.event_stream import SSE_MAX_SECONDS, event_stream, last_event_id
-from orderdesk.api.schemas import ApproveIn, DiscardReplyIn, PersonaKey, RejectIn, SendEmailIn, SendReplyIn
+from orderdesk.api.schemas import (
+    ApproveIn,
+    CreateSandboxIn,
+    DiscardReplyIn,
+    PersonaKey,
+    RejectIn,
+    SendEmailIn,
+    SendReplyIn,
+)
 from orderdesk.api.session import COOKIE_NAME, hash_token, looks_like_token, new_token
 from orderdesk.checks.approval import FOUR_EYES_ABOVE
 from orderdesk.config import Settings
-from orderdesk.db import audit, client_replies, email_workflows, tenants
+from orderdesk.db import audit, client_replies, email_workflows, tenants, usage
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_erp import PostgresDemoErp
 from orderdesk.db.demo_quotations import PostgresDrafts
@@ -28,9 +37,10 @@ from orderdesk.db.email_workflows import list_waiting_review
 from orderdesk.db.tenants import Tenant
 from orderdesk.domain.pack import BusinessPack
 from orderdesk.intake.service import ingest_email
-from orderdesk.llm.client import AllProvidersFailed
+from orderdesk.llm.client import AllProvidersFailed, DailyLimitReached
 from orderdesk.profiles.packs import get_pack
 from orderdesk.profiles.personas import DEMO_PERSONAS
+from orderdesk.services.quotas import IpHasher, llm_budget_left, utc_day
 from orderdesk.services.reply import submit_reply
 from orderdesk.services.review import pending_draft, submit_review
 from orderdesk.services.sandbox import (
@@ -61,6 +71,8 @@ class ApiContext:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     sandbox_hours: int = SANDBOX_HOURS
     sse_max_seconds: float = SSE_MAX_SECONDS
+    captcha: CaptchaCheck = captcha_off
+    hash_ip: IpHasher = field(default_factory=lambda: IpHasher(None))
 
 
 def _context(request: Request) -> ApiContext:
@@ -144,13 +156,22 @@ def create(
     response: Response,
     conn: Conn,
     context: Ctx,
+    body: CreateSandboxIn | None = None,
 ) -> dict:
-    """Create this browser's sandbox; if it already has a live one, return it (one sandbox per browser)."""
+    """Create this browser's sandbox; if it already has a live one, return it (one sandbox per browser).
+    A new one needs a passed captcha, and each IP gets only a few per day."""
     now = context.clock()
     existing = _session_tenant(request, conn, now)
     if existing is not None:
         response.status_code = 200
         return _sandbox_out(existing)
+    ip = request.client.host if request.client is not None else None
+    if not context.captcha(body.captcha if body is not None else None, ip):
+        raise HTTPException(status_code=403, detail="the captcha was not passed: try again")
+    day = utc_day(now)
+    limit = context.settings.sandboxes_per_ip_per_day
+    if not usage.take(conn, "sandboxes_per_ip", context.hash_ip(ip or "unknown", day), limit, day):
+        raise HTTPException(status_code=429, detail=f"at most {limit} new sandboxes per day from one network")
     token = new_token()
     tenant = create_sandbox(
         conn,
@@ -219,6 +240,12 @@ def send_email(
     """The visitor, playing a client, emails the company. The worker then runs the workflow."""
     pack = get_pack(tenant.pack)
     now = context.clock()
+    settings = context.settings
+    if not llm_budget_left(conn, settings.llm_calls_per_day, now):
+        raise HTTPException(status_code=503, detail="the demo is busy today: come back tomorrow")
+    limit = settings.emails_per_sandbox_per_day
+    if not usage.take(conn, "emails_per_sandbox", str(tenant.id), limit, utc_day(now)):
+        raise HTTPException(status_code=429, detail=f"at most {limit} emails per sandbox per day")
     if body.sample is not None:
         sample = next((item for item in pack.samples if item.key == body.sample), None)
         if sample is None:
@@ -436,6 +463,10 @@ def _llm_busy(_request: Request, _error: AllProvidersFailed) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": "the demo is busy, try again in a minute"})
 
 
+def _llm_limit(_request: Request, _error: DailyLimitReached) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "the demo is busy today: come back tomorrow"})
+
+
 def create_app(context: ApiContext) -> FastAPI:
     if context.settings.erp_backend != "demo":
         raise RuntimeError("the visitor API serves sandboxes only: set ERP_BACKEND=demo (ADR 34)")
@@ -443,4 +474,5 @@ def create_app(context: ApiContext) -> FastAPI:
     app.state.context = context
     app.include_router(router)
     app.add_exception_handler(AllProvidersFailed, _llm_busy)
+    app.add_exception_handler(DailyLimitReached, _llm_limit)  # the more specific handler wins
     return app

@@ -1,6 +1,7 @@
 """The visitor API against real Postgres, with fake LLMs (no network)."""
 
 import json
+import secrets
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from orderdesk.api.app import ApiContext, create_app
 from orderdesk.api.session import COOKIE_NAME, hash_token
 from orderdesk.catalogue.backends import ErpBackend
 from orderdesk.config import load_settings
-from orderdesk.db import tenants
+from orderdesk.db import tenants, usage
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_erp import PostgresDemoErp
@@ -24,6 +25,7 @@ from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductIn
 from orderdesk.jobs.queue import PROCESS_EMAIL
 from orderdesk.jobs.worker import HANDLERS, make_tenant_process_email, run_until_empty
 from orderdesk.profiles.packs import get_pack
+from orderdesk.services.quotas import IpHasher, utc_day
 from orderdesk.services.sandbox import delete_sandbox
 from orderdesk.storage import LocalStorage
 from orderdesk.workflow.graph import build_graph
@@ -89,7 +91,8 @@ class Api:
         self.saver = open_checkpointer(database_url)
         self.now = datetime.now(UTC)
         self.opener = _make_opener(storage, self.saver)
-        context = ApiContext(
+        self.hash_ip = IpHasher(secrets.token_hex(16))  # a fresh secret: this test's per-IP counter is its own
+        self.context = ApiContext(
             settings=replace(load_settings(), erp_backend="demo"),
             pack=get_pack("rivalia"),
             storage=storage,
@@ -97,9 +100,17 @@ class Api:
             open_graph=self.opener,
             clock=lambda: self.now,
             sse_max_seconds=0,  # a test stream ends right after the replay
+            hash_ip=self.hash_ip,
         )
-        self.app = create_app(context)
+        self.app = create_app(self.context)
         self.sandbox_ids: list[int] = []
+
+    def change(self, **settings_or_context) -> None:
+        """Rebuild the app with other quota settings or another captcha check."""
+        settings = {k: v for k, v in settings_or_context.items() if hasattr(self.context.settings, k)}
+        others = {k: v for k, v in settings_or_context.items() if k not in settings}
+        self.context = replace(self.context, settings=replace(self.context.settings, **settings), **others)
+        self.app = create_app(self.context)
 
     def client(self) -> TestClient:
         return TestClient(self.app, base_url=HTTPS)
@@ -122,6 +133,10 @@ class Api:
             worker_conn.close()
 
     def close(self) -> None:
+        self.conn.execute(
+            "DELETE FROM usage_counters WHERE (scope = 'emails_per_sandbox' AND key = ANY(%s)) OR key = %s",
+            ([str(tenant_id) for tenant_id in self.sandbox_ids], self.hash_ip("testclient", utc_day(self.now))),
+        )
         for tenant_id in self.sandbox_ids:
             if tenants.get(self.conn, tenant_id) is not None:
                 delete_sandbox(self.conn, self.saver, tenant_id)
@@ -467,3 +482,52 @@ def test_the_audit_of_another_sandbox_is_empty(api: Api) -> None:
 
     assert _audit(alice, email_id) == [("Marc", "rejected", "sales_manager")]
     assert bob.get(f"/api/reviews/{email_id}/audit").json() == []
+
+
+# --- demo protection: captcha, per-IP and per-sandbox limits, the global LLM cap ---
+
+
+def test_a_failed_captcha_creates_no_sandbox(api: Api) -> None:
+    seen: list = []
+    api.change(captcha=lambda token, ip: seen.append((token, ip)) is None and token == "good")
+    client = api.client()
+
+    refused = client.post("/api/sandboxes", json={"captcha": "bad"})
+    created = client.post("/api/sandboxes", json={"captcha": "good"})
+
+    assert refused.status_code == 403 and COOKIE_NAME not in refused.cookies
+    assert created.status_code == 201
+    api.sandbox_ids.append(created.json()["id"])
+    assert seen == [("bad", "testclient"), ("good", "testclient")]
+
+
+def test_one_network_gets_only_a_few_sandboxes_per_day(api: Api) -> None:
+    api.change(sandboxes_per_ip_per_day=2)
+    api.new_sandbox(), api.new_sandbox()
+
+    third = api.client().post("/api/sandboxes")
+
+    assert third.status_code == 429
+    stored = usage.used(api.conn, "sandboxes_per_ip", api.hash_ip("testclient", utc_day(api.now)), utc_day(api.now))
+    assert stored == 2
+
+
+def test_a_sandbox_sends_only_a_few_emails_per_day(api: Api) -> None:
+    api.change(emails_per_sandbox_per_day=2)
+    client = api.new_sandbox()
+
+    statuses = [client.post("/api/mailbox/send", json={"sample": "fr-order"}).status_code for _ in range(3)]
+
+    assert statuses == [202, 202, 429]
+    assert len(client.get("/api/emails").json()) == 2  # the refused one was never stored
+
+
+def test_no_new_email_once_the_daily_llm_budget_is_spent(api: Api) -> None:
+    api.change(llm_calls_per_day=0)
+    client = api.new_sandbox()
+
+    sent = client.post("/api/mailbox/send", json={"sample": "fr-order"})
+
+    assert sent.status_code == 503
+    assert "come back tomorrow" in sent.json()["detail"]
+    assert client.get("/api/emails").json() == []

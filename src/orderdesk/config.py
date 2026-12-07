@@ -13,6 +13,12 @@ class Settings:
     tenant_id: int
     erp_backend: Literal["demo", "odoo"]
     business_pack: Literal["rivalia", "ondyna"]
+    # public demo protection (batch 13); the defaults suit local development
+    llm_calls_per_day: int = 300  # all sandboxes together: about 50-100 demo runs
+    emails_per_sandbox_per_day: int = 20
+    sandboxes_per_ip_per_day: int = 3
+    turnstile_secret: str | None = None  # None: captcha off (local dev only; production must set it)
+    ip_hash_secret: str | None = None  # None: a random one per process (counts reset on restart)
 
 
 def load_settings() -> Settings:
@@ -32,7 +38,22 @@ def load_settings() -> Settings:
         tenant_id=int(os.environ.get("TENANT_ID", "1")),
         erp_backend=erp_backend,
         business_pack=business_pack,
+        llm_calls_per_day=_int_env("LLM_CALLS_PER_DAY", 300),
+        emails_per_sandbox_per_day=_int_env("EMAILS_PER_SANDBOX_PER_DAY", 20),
+        sandboxes_per_ip_per_day=_int_env("SANDBOXES_PER_IP_PER_DAY", 3),
+        turnstile_secret=os.environ.get("TURNSTILE_SECRET_KEY") or None,
+        ip_hash_secret=os.environ.get("IP_HASH_SECRET") or None,
     )
+
+
+def _int_env(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a whole number") from None
 
 
 @dataclass(frozen=True)

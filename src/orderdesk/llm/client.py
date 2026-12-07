@@ -44,6 +44,17 @@ class AllProvidersFailed(Exception):
         self.errors = errors
 
 
+class DailyLimitReached(AllProvidersFailed):
+    """The demo's global daily LLM budget is spent. An AllProvidersFailed, so every caller already degrades
+    gracefully: the API answers "busy", the reply falls back to its template, the agent hands the line to a human."""
+
+    def __init__(self) -> None:
+        super().__init__(["the daily LLM limit is reached"])
+
+
+LlmBudget = Callable[[], bool]  # True: this call may go ahead (and is counted)
+
+
 # sorting errors
 
 
@@ -98,16 +109,24 @@ class FallbackLLM:
     """A ChatLike that tries each provider in order. Nodes use it exactly like one model."""
 
     def __init__(
-        self, providers: Sequence[Provider], schema: type[BaseModel], sleep: Callable[[float], None] = time.sleep
+        self,
+        providers: Sequence[Provider],
+        schema: type[BaseModel],
+        sleep: Callable[[float], None] = time.sleep,
+        budget: LlmBudget | None = None,
     ) -> None:
         if not providers:
             raise ValueError("FallbackLLM needs at least one provider")
         self.providers = list(providers)
         self.schema = schema
         self.sleep = sleep  # replaced by a no-op in tests, so they do not wait
+        self.budget = budget  # None: no cap (tests, Studio, evals)
         self.last_call = CallRecord()
 
     def invoke(self, messages: Sequence[BaseMessage], /) -> Any:
+        if self.budget is not None and not self.budget():
+            self.last_call = CallRecord(errors=["daily LLM limit reached"])
+            raise DailyLimitReached()
         record = CallRecord()
         start = time.perf_counter()
         for provider in self.providers:
@@ -138,7 +157,7 @@ class FallbackLLM:
     def bind_tools(self, tools: Sequence[Any], /) -> "FallbackLLM":
         """The same providers with these tools bound. A new FallbackLLM: the original stays without tools."""
         providers = [Provider(p.name, p.llm.bind_tools(list(tools))) for p in self.providers]
-        return FallbackLLM(providers, AIMessage, self.sleep)
+        return FallbackLLM(providers, AIMessage, self.sleep, self.budget)
 
 
 #  real providers
@@ -160,6 +179,7 @@ def make_chat(provider: str, model: str) -> Any:
         chat = ChatGroq(model=model, temperature=0, timeout=60, max_retries=0)
     elif provider == "nvidia":
         import os
+
         from langchain_openai import ChatOpenAI
 
         chat = ChatOpenAI(
@@ -172,6 +192,7 @@ def make_chat(provider: str, model: str) -> Any:
         )
     elif provider == "apinex":
         import os
+
         from langchain_openai import ChatOpenAI
 
         chat = ChatOpenAI(
@@ -192,12 +213,14 @@ def make_structured_llm(provider: str, model: str, schema: type[BaseModel]) -> C
     return make_chat(provider, model).with_structured_output(schema, method="function_calling")
 
 
-def make_fallback_llm(chain: Sequence[tuple[str, str]], schema: type[BaseModel]) -> FallbackLLM:
+def make_fallback_llm(
+    chain: Sequence[tuple[str, str]], schema: type[BaseModel], budget: LlmBudget | None = None
+) -> FallbackLLM:
     """chain: [("mistral", "mistral-small-latest"), ("groq", "llama-3.3-70b-versatile")]"""
     providers = [Provider(f"{p}:{m}", make_structured_llm(p, m, schema)) for p, m in chain]
-    return FallbackLLM(providers, schema)
+    return FallbackLLM(providers, schema, budget=budget)
 
 
-def make_fallback_chat(chain: Sequence[tuple[str, str]]) -> FallbackLLM:
+def make_fallback_chat(chain: Sequence[tuple[str, str]], budget: LlmBudget | None = None) -> FallbackLLM:
     """Plain chat models, for agents: call .bind_tools(tools) per run (the tools are bound to one customer)."""
-    return FallbackLLM([Provider(f"{p}:{m}", make_chat(p, m)) for p, m in chain], AIMessage)
+    return FallbackLLM([Provider(f"{p}:{m}", make_chat(p, m)) for p, m in chain], AIMessage, budget=budget)

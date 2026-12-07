@@ -9,7 +9,7 @@ Failed jobs wait longer before each retry (backoff), using the `available_at` co
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import psycopg
 
@@ -78,6 +78,10 @@ def claim(
             WHERE ((j.status = 'pending' AND j.available_at <= now())
                    OR (j.status = 'running' AND j.locked_at < now() - %(stale)s))
               AND (%(tenants)s::int[] IS NULL OR j.tenant_id = ANY(%(tenants)s))
+              -- an expired sandbox is waiting to be deleted: never spend an LLM call on it
+              AND NOT EXISTS (
+                SELECT 1 FROM tenants t WHERE t.id = j.tenant_id AND t.expires_at <= now()
+              )
               AND (
                 -- per-company limit: count only LIVE running jobs (not abandoned ones)
                 SELECT count(*) FROM jobs r
@@ -110,6 +114,19 @@ def mark_done(conn: psycopg.Connection, job_id: int) -> None:
 def retry_delay(attempts: int) -> timedelta:
     """How long to wait before the next try, after `attempts` failed attempts (30 s, 2 min, 10 min...)."""
     return RETRY_DELAYS[min(attempts, len(RETRY_DELAYS)) - 1]
+
+
+def postpone(conn: psycopg.Connection, job: Job, until: datetime, reason: str) -> None:
+    """Wait until `until` without using up an attempt (e.g. the daily LLM limit: retrying sooner is pointless)."""
+    conn.execute(
+        """
+        UPDATE jobs
+        SET status = 'pending', attempts = greatest(attempts - 1, 0), last_error = %(reason)s,
+            locked_by = NULL, locked_at = NULL, available_at = %(until)s
+        WHERE id = %(id)s
+        """,
+        {"reason": reason[:2000], "until": until, "id": job.id},
+    )
 
 
 def mark_failed(conn: psycopg.Connection, job: Job, error: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> str:

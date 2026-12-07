@@ -4,6 +4,7 @@ import argparse
 from datetime import UTC, datetime
 
 from orderdesk.config import load_settings
+from orderdesk.db import usage
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.db.connection import connect
 from orderdesk.db.tenants import get as get_tenant
@@ -36,7 +37,7 @@ def main() -> int:
     delete = commands.add_parser("delete")
     delete.add_argument("tenant_id", type=int)
 
-    commands.add_parser("delete-expired")
+    commands.add_parser("delete-expired", help="delete expired sandboxes and old usage counters")
 
     args = parser.parse_args()
     settings = load_settings()
@@ -92,9 +93,10 @@ def main() -> int:
     try:
         with connect(settings.database_url) as conn:
             deleted = delete_expired_sandboxes(conn, checkpointer, now)
+            old_counters = usage.delete_old(conn, now)  # the hashed IPs go with them
     finally:
         checkpointer.conn.close()
-    print(f"deleted {len(deleted)} expired sandbox(es): {deleted}")
+    print(f"deleted {len(deleted)} expired sandbox(es): {deleted}; {old_counters} old usage counter(s)")
     return 0
 
 
