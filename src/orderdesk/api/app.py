@@ -34,6 +34,7 @@ from orderdesk.db.demo_erp import PostgresDemoErp
 from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.db.email_list import list_emails
 from orderdesk.db.email_workflows import list_waiting_review
+from orderdesk.db.tenant_scope import scope_to_tenant
 from orderdesk.db.tenants import Tenant
 from orderdesk.domain.pack import BusinessPack
 from orderdesk.intake.service import ingest_email
@@ -112,6 +113,9 @@ def current_sandbox(
     tenant = _session_tenant(request, conn, context.clock())
     if tenant is None:
         raise HTTPException(status_code=401, detail="no sandbox for this browser, or it expired: create one")
+    # Row-Level Security: from here on, this request's connection sees only this sandbox's rows (migration 0015).
+    # FastAPI gives the endpoint this same connection (dependencies are cached per request).
+    scope_to_tenant(conn, tenant.id)
     return tenant
 
 

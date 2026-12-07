@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from orderdesk.db import events
 from orderdesk.db.connection import connect
 from orderdesk.db.events import EVENTS_PAGE, Event
+from orderdesk.db.tenant_scope import scope_to_tenant
 
 SSE_POLL_SECONDS = 0.5
 SSE_KEEPALIVE_SECONDS = 15  # a comment line, so proxies do not close a quiet connection
@@ -52,6 +53,7 @@ def event_stream(
     yield f"retry: {SSE_RETRY_MS}\n\n"
     conn = connect(database_url)  # its own connection: it lives as long as the stream, not the request
     try:
+        scope_to_tenant(conn, tenant_id)  # Row-Level Security: this stream can only ever read its own events
         last = after
         deadline = clock() + max_seconds
         quiet_since = clock()

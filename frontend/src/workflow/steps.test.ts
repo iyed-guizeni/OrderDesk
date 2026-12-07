@@ -1,0 +1,74 @@
+import { describe as group, expect, test } from "vitest";
+
+import type { WorkflowEvent } from "../api/types";
+import { describe, money, runStatus, stepInfo, stepStates } from "./steps";
+
+let seq = 0;
+function event(type: WorkflowEvent["type"], node: string | null, facts: Record<string, unknown> = {}): WorkflowEvent {
+  seq += 1;
+  return { seq, email_id: 1, type, node, facts, ms: 10, at: "2026-12-07T10:00:00Z" };
+}
+
+group("describe", () => {
+  test("a classification says the label and the confidence", () => {
+    const text = describe(event("node_finished", "classification", { label: "new_order", confidence: "high", also_contains: [] }));
+    expect(text).toBe("Classified as new order, high confidence");
+  });
+
+  test("resolution counts the lines still open", () => {
+    expect(describe(event("node_finished", "resolve", { resolved: 2, lines: 3 }))).toBe(
+      "2 lines matched to a product, 1 still open",
+    );
+    expect(describe(event("node_finished", "resolve_agent", { resolved: 1, lines: 1 }))).toBe("1 line matched to a product");
+  });
+
+  test("a review names who decided", () => {
+    const facts = { decision: "approve", by: "Marc", role: "sales_manager", total: 1113 };
+    expect(describe(event("node_finished", "review", facts))).toBe("Approved by Marc, total €1,113.00");
+  });
+
+  test("a submitted draft says who submitted it", () => {
+    expect(describe(event("waiting", "review", { gate: "review", submitted_by: "Léa" }))).toContain("submitted by Léa");
+  });
+
+  test("an agent tool call shows the call and the short result", () => {
+    const facts = { tool: "find_past_orders", args: { limit: "3" }, result: "SO-2291: CAR-35 x4", call: 1, max_calls: 8 };
+    expect(describe(event("tool_call", "resolve_agent", facts))).toBe("find_past_orders(limit=3) → SO-2291: CAR-35 x4");
+  });
+
+  test("a failure says whether it will be retried", () => {
+    expect(describe(event("failed", null, { will_retry: true }))).toContain("retried");
+    expect(describe(event("failed", null, { will_retry: false }))).toContain("a person");
+  });
+});
+
+group("step states and status", () => {
+  test("each step ends in its last state", () => {
+    const events = [
+      event("node_started", "classification"),
+      event("node_finished", "classification"),
+      event("node_started", "review"),
+      event("waiting", "review", { gate: "review" }),
+    ];
+
+    expect(stepStates(events)).toEqual({ classification: "done", review: "waiting" });
+    expect(runStatus(events)).toEqual({ text: "Paused: the order waits for your approval", tone: "wait" });
+  });
+
+  test("a running step is named in the status", () => {
+    expect(runStatus([event("node_started", "new_order")])).toEqual({ text: "Running: Extract lines (LLM)", tone: "run" });
+  });
+
+  test("no events means idle", () => {
+    expect(runStatus([]).tone).toBe("idle");
+  });
+
+  test("unknown branches are shown as a person's step", () => {
+    expect(stepInfo("after_sales")).toEqual({ label: "after sales", kind: "human" });
+  });
+
+  test("money is in euros, and a missing amount is a dash", () => {
+    expect(money(646)).toBe("€646.00");
+    expect(money(null)).toBe("–");
+  });
+});

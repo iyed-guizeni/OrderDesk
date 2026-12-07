@@ -1,0 +1,118 @@
+// The API's JSON, mirrored from the Python models (api/app.py, domain/*.py). Keep in sync when those change.
+
+export type Sandbox = { id: number; pack: string; mailbox: string; expires_at: string };
+
+export type Sample = { key: string; sender_name: string; sender: string; subject: string; body: string };
+
+export type Role = "sales_assistant" | "sales_manager";
+export type PersonaKey = "lea" | "marc";
+export type Persona = { key: PersonaKey; name: string; role: Role; approval_limit: number | null };
+export type Personas = { personas: Persona[]; four_eyes_above: number };
+
+export type EmailSummary = {
+  email_id: number;
+  from_name: string | null;
+  from_address: string;
+  subject: string | null;
+  received_at: string;
+  job_status: "pending" | "running" | "done" | "failed" | null;
+  workflow_status: "running" | "waiting_review" | "reviewing" | "approved" | "rejected" | "finished" | null;
+  erp_quotation_id: string | null;
+  reply_status: "waiting" | "deciding" | "sent" | "discarded" | null;
+};
+
+export type Product = {
+  code: string;
+  name: string;
+  family: string;
+  finish: string | null;
+  uom: string;
+  active: boolean;
+  list_price: number | null;
+};
+
+export type LineIssue = "no_product" | "no_quantity" | "no_price" | "discontinued" | "unit_differs";
+
+export type DraftLine = {
+  line_index: number;
+  raw_text: string;
+  quantity: number | null;
+  unit: string | null;
+  product: Product | null;
+  unit_price: number | null;
+  line_total: number | null;
+  issues: LineIssue[];
+  evidence: string | null;
+};
+
+export type DraftOrder = {
+  customer_id: number | null;
+  po_number: string | null;
+  lines: DraftLine[];
+  order_issues: { kind: string; detail: string }[];
+  total: number;
+};
+
+export type Review = { email_id: number; draft: DraftOrder; errors: string[]; submitted_by: string | null };
+
+export type LineChange = { line_index: number; code?: string; quantity?: number; remove?: boolean };
+
+export type ReviewResult = {
+  outcome: "approved" | "rejected" | "submitted" | "asked_again" | "not_waiting";
+  errors: string[];
+  erp_quotation_id: string | null;
+  reply_waiting: boolean;
+  submitted_by: string | null;
+};
+
+export type RejectReason = "duplicate" | "not_an_order" | "cannot_fulfil" | "other";
+
+export type StoredReply = {
+  email_id: number;
+  kind: string;
+  language: "fr" | "en";
+  subject: string;
+  draft_body: string;
+  drafted_by: "llm" | "template";
+  status: "waiting" | "deciding" | "sent" | "discarded";
+  final_body: string | null;
+  decided_by: string | null;
+  created_at: string;
+  decided_at: string | null;
+};
+
+export type Quotation = {
+  id: string;
+  state: string;
+  customer: string | null;
+  client_ref: string | null;
+  lines: { code: string; name: string | null; finish: string | null; quantity: number; unit_price: number | null }[];
+  total: number;
+};
+
+export type AuditEvent = {
+  actor: string;
+  role: Role | null;
+  action: "submitted" | "approved" | "rejected" | "refused" | "reply_sent" | "reply_discarded";
+  details: Record<string, unknown>;
+  created_at: string;
+};
+
+export type WorkflowEventType =
+  | "node_started"
+  | "node_finished"
+  | "node_failed"
+  | "waiting"
+  | "tool_call"
+  | "finished"
+  | "failed";
+
+export type WorkflowEvent = {
+  seq: number;
+  email_id: number;
+  type: WorkflowEventType;
+  node: string | null;
+  facts: Record<string, unknown>;
+  ms: number | null;
+  at: string; // ISO time the event was recorded
+};
