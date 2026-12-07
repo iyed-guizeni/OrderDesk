@@ -2,6 +2,7 @@
 // Pure functions, unit-tested in steps.test.ts.
 
 import type { WorkflowEvent } from "../api/types";
+import { boxOf } from "./layout";
 
 export type StepKind = "code" | "llm" | "agent" | "human" | "erp";
 
@@ -151,4 +152,55 @@ export function runStatus(events: WorkflowEvent[]): RunStatus {
   const running = [...events].reverse().find((event) => event.type === "node_started");
   const info = stepInfo(running?.node ?? null);
   return { text: `Running: ${info.label} (${KIND_TEXT[info.kind].name})`, tone: "run" };
+}
+
+// ---------- the graph view: where the envelope is, the path it took, what its card says ----------
+
+
+/** The boxes the email entered, in order (each step once per visit; a gate re-entered after a refusal is one visit). */
+export function visitedBoxes(events: WorkflowEvent[]): string[] {
+  const visited: string[] = [];
+  for (const event of events) {
+    if (event.type !== "node_started" || event.node === null) continue;
+    const current = boxOf(event.node);
+    if (visited[visited.length - 1] !== current) visited.push(current);
+  }
+  return visited;
+}
+
+/** The edges the email travelled, as "from>to" keys. */
+export function travelledEdges(events: WorkflowEvent[]): Set<string> {
+  const visited = visitedBoxes(events);
+  const edges = new Set<string>();
+  for (let i = 1; i < visited.length; i += 1) edges.add(`${visited[i - 1]}>${visited[i]}`);
+  return edges;
+}
+
+export type EnvelopeLook = "closed" | "open" | "sealed" | "sent";
+
+/** Closed on arrival, opened while it is read, sealed once approved, open again for the reply, ticked once sent. */
+export function envelopeLook(events: WorkflowEvent[]): EnvelopeLook {
+  const visited = visitedBoxes(events);
+  const at = visited[visited.length - 1];
+  const sent = events.some((e) => e.type === "node_finished" && e.node === "reply_gate" && e.facts.decision === "send");
+  if (sent) return "sent";
+  if (at === undefined || at === "classification") return "closed";
+  if (["review", "write_draft", "learn"].includes(at)) return "sealed";
+  return "open";
+}
+
+/** Up to four short facts for the envelope's card, from a finished step's whitelisted facts. */
+export function cardFacts(event: WorkflowEvent | undefined): [string, string][] {
+  if (event === undefined) return [];
+  const rows: [string, string][] = [];
+  for (const [key, value] of Object.entries(event.facts ?? {})) {
+    if (value === null || value === undefined || key === "items") continue;
+    if (Array.isArray(value)) {
+      if (value.length) rows.push([key.replace(/_/g, " "), value.join(", ")]);
+      continue;
+    }
+    const text = key === "total" ? money(value) : typeof value === "object" ? JSON.stringify(value) : String(value);
+    rows.push([key.replace(/_/g, " "), text]);
+  }
+  return rows.slice(0, 4);
 }

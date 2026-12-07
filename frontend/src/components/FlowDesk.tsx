@@ -1,15 +1,17 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { EmailSummary, WorkflowEvent } from "../api/types";
-import { KIND_TEXT, describe, runStatus, stepInfo, stepStates } from "../workflow/steps";
-
-const MAIN_PATH = ["classification", "new_order", "resolve", "validate", "review", "write_draft", "draft_reply", "reply_gate"];
+import { boxOf } from "../workflow/layout";
+import { KIND_TEXT, describe, runStatus, stepInfo } from "../workflow/steps";
+import { Inspector } from "./Inspector";
+import { WorkflowGraph } from "./WorkflowGraph";
 
 type Props = {
   emails: EmailSummary[];
   focused: number | null;
   onFocus: (emailId: number) => void;
   events: WorkflowEvent[];
+  historySeq: number;
 };
 
 function offset(event: WorkflowEvent, first: WorkflowEvent | undefined): string {
@@ -19,23 +21,12 @@ function offset(event: WorkflowEvent, first: WorkflowEvent | undefined): string 
   return `+${String(minutes).padStart(2, "0")}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
 }
 
-const SIDE_STEPS = ["choose", "resolve_agent", "learn"]; // on the order path, but only when needed
-
-/** The steps the email went through, in order, then the order-path steps still ahead (none on another branch). */
-function stepOrder(events: WorkflowEvent[]): string[] {
-  const reached: string[] = [];
-  for (const event of events) if (event.node && !reached.includes(event.node)) reached.push(event.node);
-  const otherBranch = reached.some((node) => !MAIN_PATH.includes(node) && !SIDE_STEPS.includes(node));
-  if (otherBranch) return reached;
-  const furthest = Math.max(-1, ...reached.map((node) => MAIN_PATH.indexOf(node)));
-  return [...reached, ...MAIN_PATH.slice(furthest + 1)];
-}
-
-export function FlowDesk({ emails, focused, onFocus, events }: Props) {
+export function FlowDesk({ emails, focused, onFocus, events, historySeq }: Props) {
   const status = runStatus(events);
-  const states = stepStates(events);
+  const [inspected, setInspected] = useState<string | null>(null);
   const log = useRef<HTMLOListElement>(null);
 
+  useEffect(() => setInspected(null), [focused]);
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });
   }, [events.length]);
@@ -58,19 +49,14 @@ export function FlowDesk({ emails, focused, onFocus, events }: Props) {
           </select>
         )}
       </header>
-      <ol className="pipeline">
-        {stepOrder(events).map((node) => {
-          const info = stepInfo(node);
-          const state = states[node] ?? "todo";
-          return (
-            <li key={node} className={`k-${info.kind} ${state}`}>
-              <i />
-              <span className="lbl">{info.label}</span>
-              <span className="kind">{KIND_TEXT[info.kind].name}</span>
-            </li>
-          );
-        })}
-      </ol>
+      {/* keyed by email: switching email resets the envelope instead of flying it across */}
+      <WorkflowGraph
+        key={focused ?? "none"}
+        events={events}
+        historySeq={historySeq}
+        inspected={inspected}
+        onInspect={setInspected}
+      />
       <div className="legend">
         {Object.entries(KIND_TEXT).map(([kind, text]) => (
           <span key={kind} className={`k-${kind}`}>
@@ -79,24 +65,36 @@ export function FlowDesk({ emails, focused, onFocus, events }: Props) {
           </span>
         ))}
       </div>
-      <ol className="log" ref={log} aria-label="Event log">
-        {events.length === 0 && <li className="empty-log">No events yet for this email.</li>}
-        {events.map((event) => {
-          const info = stepInfo(event.node);
-          const tool = event.type === "tool_call";
-          return (
-            <li key={event.seq} className={`k-${info.kind} ${event.type}`}>
-              <time>{offset(event, events[0])}</time>
-              <i />
-              <span className={tool ? "tool" : ""}>
-                {tool && <span className="callno">call {String(event.facts.call)} / {String(event.facts.max_calls)} </span>}
-                {describe(event)}
-                {event.ms !== null && event.type === "node_finished" && <span className="ms"> · {event.ms} ms</span>}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
+      <div className="below">
+        <ol className="log" ref={log} aria-label="Event log">
+          {events.length === 0 && <li className="empty-log">No events yet. Send an email from the client mailbox.</li>}
+          {events.map((event) => {
+            const info = stepInfo(event.node);
+            const tool = event.type === "tool_call";
+            const node = event.node;
+            return (
+              <li
+                key={event.seq}
+                className={`k-${info.kind} ${event.type}`}
+                onClick={() => node && setInspected(boxOf(node))}
+              >
+                <time>{offset(event, events[0])}</time>
+                <i />
+                <span className={tool ? "tool" : ""}>
+                  {tool && (
+                    <span className="callno">
+                      call {String(event.facts.call)} / {String(event.facts.max_calls)}{" "}
+                    </span>
+                  )}
+                  {describe(event)}
+                  {event.ms !== null && event.type === "node_finished" && <span className="ms"> · {event.ms} ms</span>}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+        <Inspector box={inspected} events={events} />
+      </div>
     </section>
   );
 }

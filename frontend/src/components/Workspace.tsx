@@ -13,7 +13,7 @@ export type Task = { emailId: number; gate: "review" | "reply" };
 
 /** The three desks. State shared between them lives here; each desk owns its own details. */
 export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () => void }) {
-  const { events, connected } = useEventStream();
+  const { events, connected, historySeq } = useEventStream();
   const { emails, quotations, error, refresh } = useSandboxData(events.length);
   const [samples, setSamples] = useState<Sample[]>([]);
   const [personas, setPersonas] = useState<Personas | null>(null);
@@ -78,7 +78,7 @@ export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () =>
             void refresh();
           }}
         />
-        <FlowDesk emails={emails} focused={focused} onFocus={setFocus} events={focusEvents} />
+        <FlowDesk emails={emails} focused={focused} onFocus={setFocus} events={focusEvents} historySeq={historySeq} />
         <CompanyDesk
           tasks={tasks}
           events={events}

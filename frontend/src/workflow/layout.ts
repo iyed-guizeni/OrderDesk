@@ -1,0 +1,81 @@
+// Where each workflow step sits in the drawing, and the edges between them (the real graph in workflow/graph.py).
+// A fixed layout in SVG units: the graph never changes shape, so no layout engine is needed.
+
+export const VIEW = { width: 1000, height: 500 }; // room above the top row for the envelope's card
+export const NODE = { w: 118, h: 50 };
+
+export type GraphNode = { id: string; x: number; y: number };
+
+export const NODES: GraphNode[] = [
+  { id: "classification", x: 72, y: 180 },
+  { id: "new_order", x: 218, y: 180 },
+  { id: "resolve", x: 364, y: 180 },
+  { id: "choose", x: 440, y: 300 },
+  { id: "resolve_agent", x: 586, y: 300 },
+  { id: "validate", x: 656, y: 180 },
+  { id: "review", x: 794, y: 180 },
+  { id: "write_draft", x: 928, y: 180 },
+  { id: "learn", x: 928, y: 300 },
+  { id: "draft_reply", x: 794, y: 420 },
+  { id: "reply_gate", x: 928, y: 420 },
+  { id: "other_intents", x: 218, y: 420 },
+];
+
+/** The branches that are still stubs today: a person handles them (shown as one box). */
+export const OTHER_INTENTS = ["triage", "amendment", "cancellation", "quote_request", "after_sales", "other"];
+
+/** A workflow node name → the box that shows it. */
+export function boxOf(node: string): string {
+  return OTHER_INTENTS.includes(node) ? "other_intents" : node;
+}
+
+export const EDGES: [string, string][] = [
+  ["classification", "new_order"],
+  ["classification", "other_intents"],
+  ["new_order", "resolve"],
+  ["resolve", "validate"],
+  ["resolve", "choose"],
+  ["resolve", "resolve_agent"],
+  ["choose", "validate"],
+  ["choose", "resolve_agent"],
+  ["resolve_agent", "validate"],
+  ["validate", "review"],
+  ["review", "write_draft"],
+  ["review", "draft_reply"], // rejected, and the client is told
+  ["write_draft", "learn"],
+  ["learn", "draft_reply"],
+  ["draft_reply", "reply_gate"],
+];
+
+export const edgeKey = (from: string, to: string) => `${from}>${to}`;
+
+/** Edges drawn top-to-bottom even though the boxes are also apart sideways (keeps the right column readable). */
+const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply"]);
+
+const byId = new Map(NODES.map((node) => [node.id, node]));
+
+export function node(id: string): GraphNode | undefined {
+  return byId.get(id);
+}
+
+/** An SVG path from one box's side to the next box's side: horizontal flows curve, vertical ones drop. */
+export function edgePath(from: string, to: string): string {
+  const a = byId.get(from);
+  const b = byId.get(to);
+  if (!a || !b) return "";
+  const hw = NODE.w / 2;
+  const hh = NODE.h / 2;
+  const dx = b.x - a.x;
+  if (Math.abs(dx) > NODE.w && !VERTICAL.has(edgeKey(from, to))) {
+    const sign = Math.sign(dx);
+    const x1 = a.x + sign * hw;
+    const x2 = b.x - sign * hw;
+    const mid = (x1 + x2) / 2;
+    return `M${x1} ${a.y} C${mid} ${a.y} ${mid} ${b.y} ${x2} ${b.y}`;
+  }
+  const sign = Math.sign(b.y - a.y) || 1;
+  const y1 = a.y + sign * hh;
+  const y2 = b.y - sign * hh;
+  const mid = (y1 + y2) / 2;
+  return `M${a.x} ${y1} C${a.x} ${mid} ${b.x} ${mid} ${b.x} ${y2}`;
+}

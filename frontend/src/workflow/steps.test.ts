@@ -1,7 +1,17 @@
 import { describe as group, expect, test } from "vitest";
 
 import type { WorkflowEvent } from "../api/types";
-import { describe, money, runStatus, stepInfo, stepStates } from "./steps";
+import {
+  cardFacts,
+  describe,
+  envelopeLook,
+  money,
+  runStatus,
+  stepInfo,
+  stepStates,
+  travelledEdges,
+  visitedBoxes,
+} from "./steps";
 
 let seq = 0;
 function event(type: WorkflowEvent["type"], node: string | null, facts: Record<string, unknown> = {}): WorkflowEvent {
@@ -70,5 +80,53 @@ group("step states and status", () => {
   test("money is in euros, and a missing amount is a dash", () => {
     expect(money(646)).toBe("€646.00");
     expect(money(null)).toBe("–");
+  });
+});
+
+group("the graph view", () => {
+  const run = [
+    event("node_started", "classification"),
+    event("node_finished", "classification"),
+    event("node_started", "new_order"),
+    event("node_started", "resolve"),
+    event("node_started", "resolve_agent"),
+    event("tool_call", "resolve_agent", { tool: "find_past_orders" }),
+    event("node_started", "validate"),
+    event("node_started", "review"),
+    event("waiting", "review", { gate: "review" }),
+    event("node_started", "review"), // resumed after a refusal: still one visit
+    event("waiting", "review", { gate: "review", refused: 1 }),
+  ];
+
+  test("each box visited is listed once per visit", () => {
+    expect(visitedBoxes(run)).toEqual(["classification", "new_order", "resolve", "resolve_agent", "validate", "review"]);
+  });
+
+  test("the travelled edges follow the real path, not every possible edge", () => {
+    const edges = travelledEdges(run);
+    expect(edges.has("resolve>resolve_agent")).toBe(true);
+    expect(edges.has("resolve>validate")).toBe(false);
+  });
+
+  test("stub branches all land in the other-intents box", () => {
+    expect(visitedBoxes([event("node_started", "classification"), event("node_started", "after_sales")])).toEqual([
+      "classification",
+      "other_intents",
+    ]);
+  });
+
+  test("the envelope is sealed at the review and ticked once the reply is sent", () => {
+    expect(envelopeLook(run)).toBe("sealed");
+    expect(envelopeLook([...run, event("node_finished", "reply_gate", { decision: "send" })])).toBe("sent");
+    expect(envelopeLook([])).toBe("closed");
+  });
+
+  test("card facts are short, readable and skip the per-line list", () => {
+    const facts = cardFacts(event("node_finished", "validate", { lines: 2, total: 1335, issues: 0, items: [{}] }));
+    expect(facts).toEqual([
+      ["lines", "2"],
+      ["total", "€1,335.00"],
+      ["issues", "0"],
+    ]);
   });
 });
