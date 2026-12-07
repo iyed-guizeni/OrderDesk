@@ -28,7 +28,11 @@ def needs_choice(state: WorkflowState) -> Literal["choose", "__end__"]:
 
 
 def choose_line(
-    llm: ChatLike, system_prompt: str, email: EmailContext, line: ExtractedLine, resolution: LineResolution,
+    llm: ChatLike,
+    system_prompt: str,
+    email: EmailContext,
+    line: ExtractedLine,
+    resolution: LineResolution,
     customer: Customer | None,
 ) -> LineResolution:
     user_prompt = build_user_prompt(email, line, resolution.candidates)
@@ -40,14 +44,28 @@ def choose_line(
     chosen = by_code.get(answer.code.strip())
     if chosen is None:
         if answer.code.strip().upper() != NONE:
-            log.warning("LLM chose %r, which is not a candidate: treated as NONE (email %s, line %s)",
-                        answer.code, email.email_id, resolution.line_index)
-        return resolution.model_copy(update={
-            "reason": "llm_said_none", "evidence": answer.evidence,
-            "next_step": next_step("llm_said_none", customer is not None),
-        })
-    return LineResolution(line_index=resolution.line_index, status="resolved", product=chosen, method="llm_choice",
-                          candidates=resolution.candidates, evidence=answer.evidence, next_step="done")
+            log.warning(
+                "LLM chose %r, which is not a candidate: treated as NONE (email %s, line %s)",
+                answer.code,
+                email.email_id,
+                resolution.line_index,
+            )
+        return resolution.model_copy(
+            update={
+                "reason": "llm_said_none",
+                "evidence": answer.evidence,
+                "next_step": next_step("llm_said_none", customer is not None),
+            }
+        )
+    return LineResolution(
+        line_index=resolution.line_index,
+        status="resolved",
+        product=chosen,
+        method="llm_choice",
+        candidates=resolution.candidates,
+        evidence=answer.evidence,
+        next_step="done",
+    )
 
 
 def make_choose_node(llm: ChatLike, profile: str) -> Callable[[WorkflowState], dict]:
@@ -59,7 +77,8 @@ def make_choose_node(llm: ChatLike, profile: str) -> Callable[[WorkflowState], d
         order = state.resolved_order
         lines = [
             choose_line(llm, system_prompt, state.email, state.extracted_order.lines[r.line_index], r, order.customer)
-            if r.reason == "ambiguous" else r
+            if r.reason == "ambiguous"
+            else r
             for r in order.lines
         ]
         return {"resolved_order": order.model_copy(update={"lines": lines})}

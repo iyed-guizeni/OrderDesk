@@ -35,4 +35,3 @@ class EmailClassification(BaseModel):
         default_factory=list,
         description="Other intents in the SAME email (e.g. cancels one order and places another). Usually empty.",
     )
-    

@@ -1,5 +1,4 @@
-"""Turn an attachment into plain text (PDF, Excel, CSV, plain text). Images and unknown types give None.
-"""
+"""Turn an attachment into plain text (PDF, Excel, CSV, plain text). Images and unknown types give None."""
 
 import csv
 import io
@@ -42,6 +41,7 @@ def _kind(content_type: str, filename: str) -> str | None:
         return "text"
     return None  # images, .doc, zip...
 
+
 def _pdf_text(data: bytes) -> str | None:
 
     reader = PdfReader(io.BytesIO(data))
@@ -74,7 +74,7 @@ def _csv_text(data: bytes) -> str | None:
 
 
 def _decode(data: bytes) -> str | None:
-    for encoding in ("utf-8-sig", "cp1252"):  
+    for encoding in ("utf-8-sig", "cp1252"):
         try:
             return data.decode(encoding).strip() or None
         except UnicodeDecodeError:

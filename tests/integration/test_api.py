@@ -1,5 +1,6 @@
 """The visitor API against real Postgres, with fake LLMs (no network)."""
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -94,6 +95,7 @@ class Api:
             checkpointer=self.saver,
             open_graph=self.opener,
             clock=lambda: self.now,
+            sse_max_seconds=0,  # a test stream ends right after the replay
         )
         self.app = create_app(context)
         self.sandbox_ids: list[int] = []
@@ -284,3 +286,89 @@ def test_delete_removes_the_sandbox_and_the_cookie(api: Api) -> None:
     assert tenants.get(api.conn, tenant_id) is None
     assert api.conn.execute("SELECT count(*) FROM emails WHERE tenant_id = %s", (tenant_id,)).fetchone() == (0,)
     assert client.get("/api/sandbox").status_code == 401
+
+
+def read_events(client: TestClient, query: str = "", last_event_id: int | None = None) -> list[dict]:
+    headers = {"Last-Event-ID": str(last_event_id)} if last_event_id is not None else {}
+    response = client.get(f"/api/events{query}", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text.startswith("retry: ")
+    found = []
+    for block in response.text.split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if not line.startswith(":") and ": " in line)
+        if "data" in lines:
+            event = json.loads(lines["data"])
+            assert int(lines["id"]) == event["seq"]  # the browser sends it back as Last-Event-ID
+            found.append(event)
+    return found
+
+
+def test_events_need_a_cookie(api: Api) -> None:
+    assert api.client().get("/api/events").status_code == 401
+
+
+def test_the_event_stream_replays_the_run_step_by_step(api: Api) -> None:
+    client = api.new_sandbox()
+    email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+
+    found = read_events(client)
+
+    assert [(e["type"], e["node"]) for e in found] == [
+        ("node_started", "classification"),
+        ("node_finished", "classification"),
+        ("node_started", "new_order"),
+        ("node_finished", "new_order"),
+        ("node_started", "resolve"),
+        ("node_finished", "resolve"),
+        ("node_started", "validate"),
+        ("node_finished", "validate"),
+        ("node_started", "review"),
+        ("waiting", "review"),
+    ]
+    assert [e["seq"] for e in found] == list(range(1, len(found) + 1))
+    assert all(e["email_id"] == email_id for e in found)
+    assert found[1]["facts"]["label"] == "new_order"
+    assert found[7]["facts"] == {"lines": 1, "total": 477.0, "issues": 0}
+    body = "préparer"  # from the sample's body: never in an event
+    assert body not in json.dumps(found, ensure_ascii=False)
+
+
+def test_a_reconnect_continues_after_the_last_event_id(api: Api) -> None:
+    client = api.new_sandbox()
+    client.post("/api/mailbox/send", json={"sample": "fr-order"})
+    api.run_worker(api.sandbox_ids[0])
+    everything = read_events(client)
+
+    assert read_events(client, last_event_id=everything[-2]["seq"]) == everything[-1:]
+    assert read_events(client, query=f"?after={everything[-3]['seq']}") == everything[-2:]
+    assert read_events(client, query="?after=1", last_event_id=everything[-2]["seq"]) == everything[-1:]
+
+
+def test_another_sandbox_sees_none_of_the_events(api: Api) -> None:
+    alice, bob = api.new_sandbox(), api.new_sandbox()
+    alice.post("/api/mailbox/send", json={"sample": "fr-order"})
+    api.run_worker(api.sandbox_ids[0])
+
+    assert read_events(alice) != []
+    assert read_events(bob) == []
+
+
+def test_review_and_reply_actions_add_their_events(api: Api) -> None:
+    client = api.new_sandbox()
+    email_id = client.post("/api/mailbox/send", json={"sample": "fr-order"}).json()["email_id"]
+    api.run_worker(api.sandbox_ids[0])
+    before = read_events(client)[-1]["seq"]
+
+    quotation = client.post(f"/api/reviews/{email_id}/approve", json={}).json()["erp_quotation_id"]
+    after_review = read_events(client, last_event_id=before)
+    finished = {e["node"]: e["facts"] for e in after_review if e["type"] == "node_finished"}
+    assert finished["review"] == {"decision": "approve", "changes": 0, "total": 477.0}
+    assert finished["write_draft"] == {"quotation": quotation}
+    assert (after_review[-1]["type"], after_review[-1]["node"]) == ("waiting", "reply_gate")
+
+    client.post(f"/api/replies/{email_id}/send", json={})
+    last = read_events(client, last_event_id=after_review[-1]["seq"])
+    assert last[-2]["facts"] == {"decision": "send"}
+    assert last[-1]["type"] == "finished"

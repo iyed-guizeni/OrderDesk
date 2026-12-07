@@ -10,10 +10,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import psycopg
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from langsmith import Client
 
+from orderdesk.api.event_stream import SSE_MAX_SECONDS, event_stream, last_event_id
 from orderdesk.api.schemas import ApproveIn, RejectIn, SendEmailIn, SendReplyIn
 from orderdesk.api.session import COOKIE_NAME, hash_token, looks_like_token, new_token
 from orderdesk.config import Settings
@@ -58,6 +59,7 @@ class ApiContext:
     tracing_client: Client | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     sandbox_hours: int = SANDBOX_HOURS
+    sse_max_seconds: float = SSE_MAX_SECONDS
 
 
 def _context(request: Request) -> ApiContext:
@@ -367,6 +369,17 @@ def quotations(tenant: Sandbox, conn: Conn) -> list[dict]:
             }
         )
     return result
+
+
+@router.get("/events")
+def stream_events(request: Request, tenant: Sandbox, context: Ctx, after: int = Query(0, ge=0)) -> StreamingResponse:
+    """Live workflow events of this sandbox (SSE): replays what the browser missed, then pushes new ones."""
+    start = last_event_id(request.headers.get("last-event-id"), after)
+    return StreamingResponse(
+        event_stream(context.settings.database_url, tenant.id, start, context.sse_max_seconds),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _llm_busy(_request: Request, _error: AllProvidersFailed) -> JSONResponse:

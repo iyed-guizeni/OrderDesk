@@ -47,7 +47,7 @@ class NoAgent:
 
 
 class RaisingResumeGraph:
-    """The real graph for reading the state, but every invoke raises: a crash during the resume."""
+    """The real graph for reading the state, but every run raises: a crash during the resume."""
 
     def __init__(self, graph) -> None:
         self.graph = graph
@@ -56,6 +56,9 @@ class RaisingResumeGraph:
         return self.graph.get_state(config)
 
     def invoke(self, *args, **kwargs):
+        raise RuntimeError("resume failed")
+
+    def stream(self, *args, **kwargs):
         raise RuntimeError("resume failed")
 
 
@@ -87,6 +90,10 @@ class NeverInvokedGraph:
         self.calls += 1
         raise AssertionError("graph must not be invoked")
 
+    def stream(self, *args, **kwargs):
+        self.calls += 1
+        raise AssertionError("graph must not be invoked")
+
 
 def _catalogue() -> tuple[MemoryCatalogue, str]:
     parsed = parse_email(fixture_bytes(FIXTURE_NAME))
@@ -106,20 +113,24 @@ def _graph(
         EmailClassification(evidence="synthetic order", label=label, confidence="high")
     )
     extract = FakeLLM(extracted or _order_with_product())
-    return build_graph(
+    return (
+        build_graph(
+            classifier,
+            extract,
+            FakeLLM(None),
+            NoAgent(),
+            PROFILE,
+            storage,
+            catalogue,
+            catalogue,
+            catalogue,
+            catalogue,
+            catalogue,
+            checkpointer=saver,
+        ),
         classifier,
         extract,
-        FakeLLM(None),
-        NoAgent(),
-        PROFILE,
-        storage,
-        catalogue,
-        catalogue,
-        catalogue,
-        catalogue,
-        catalogue,
-        checkpointer=saver,
-    ), classifier, extract
+    )
 
 
 def _order_with_product() -> ExtractedOrder:
@@ -168,8 +179,9 @@ def test_worker_pauses_new_order_with_trace_and_completes_job(
     email_id, _, saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
     try:
         run = get_workflow(conn, TEST_TENANT, email_id)
-        job = conn.execute("SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s",
-                           (TEST_TENANT, email_id)).fetchone()
+        job = conn.execute(
+            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s", (TEST_TENANT, email_id)
+        ).fetchone()
         assert run is not None
         assert run.status == "waiting_review"
         assert isinstance(run.trace_id, UUID)
@@ -234,8 +246,9 @@ def test_graph_failure_keeps_workflow_running_and_fails_job(
     try:
         run_until_empty(conn, "failing-worker", {**HANDLERS, PROCESS_EMAIL: make_process_email(graph)}, [TEST_TENANT])
         run = get_workflow(conn, TEST_TENANT, email_id)
-        job = conn.execute("SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s",
-                           (TEST_TENANT, email_id)).fetchone()
+        job = conn.execute(
+            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s", (TEST_TENANT, email_id)
+        ).fetchone()
         assert run is not None and run.status == "running"
         assert job == ("pending",)
     finally:
@@ -343,9 +356,7 @@ def _feedback_job_status(conn: psycopg.Connection, email_id: int) -> str | None:
     return None if row is None else row[0]
 
 
-def test_reject_does_not_write_a_quotation(
-    conn: psycopg.Connection, storage: LocalStorage, database_url: str
-) -> None:
+def test_reject_does_not_write_a_quotation(conn: psycopg.Connection, storage: LocalStorage, database_url: str) -> None:
     email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
     reviewer_saver = open_checkpointer(database_url)
     try:
@@ -374,13 +385,13 @@ def test_reject_does_not_write_a_quotation(
 def test_refused_review_can_be_corrected_in_a_later_submission(
     conn: psycopg.Connection, storage: LocalStorage, database_url: str
 ) -> None:
-    order = ExtractedOrder(lines=[
-        _order_with_product().lines[0],
-        ExtractedLine(raw_text="another item", quantity=1, product=ProductInfo(kind="missing")),
-    ])
-    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(
-        conn, database_url, storage, extracted=order
+    order = ExtractedOrder(
+        lines=[
+            _order_with_product().lines[0],
+            ExtractedLine(raw_text="another item", quantity=1, product=ProductInfo(kind="missing")),
+        ]
     )
+    email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage, extracted=order)
     reviewer_saver = open_checkpointer(database_url)
     try:
         reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
@@ -548,16 +559,17 @@ def test_approve_pauses_at_the_reply_gate_and_stores_a_waiting_reply(
         _close(reviewer_saver)
 
 
-def test_send_records_the_edited_text_once(
-    conn: psycopg.Connection, storage: LocalStorage, database_url: str
-) -> None:
+def test_send_records_the_edited_text_once(conn: psycopg.Connection, storage: LocalStorage, database_url: str) -> None:
     email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
     reviewer_saver = open_checkpointer(database_url)
     try:
         reviewer_graph, _, _ = _graph(catalogue, storage, reviewer_saver)
         submit_review(reviewer_graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
         sent = submit_reply(
-            reviewer_graph, conn, TEST_TENANT, email_id,
+            reviewer_graph,
+            conn,
+            TEST_TENANT,
+            email_id,
             {"action": "send", "reviewer": "copilot", "text": "Texte modifié"},
         )
         assert sent.outcome == "sent"
@@ -573,9 +585,7 @@ def test_send_records_the_edited_text_once(
         _close(reviewer_saver)
 
 
-def test_send_without_text_uses_the_draft(
-    conn: psycopg.Connection, storage: LocalStorage, database_url: str
-) -> None:
+def test_send_without_text_uses_the_draft(conn: psycopg.Connection, storage: LocalStorage, database_url: str) -> None:
     email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
     reviewer_saver = open_checkpointer(database_url)
     try:
@@ -590,9 +600,7 @@ def test_send_without_text_uses_the_draft(
         _close(reviewer_saver)
 
 
-def test_discard_records_no_body(
-    conn: psycopg.Connection, storage: LocalStorage, database_url: str
-) -> None:
+def test_discard_records_no_body(conn: psycopg.Connection, storage: LocalStorage, database_url: str) -> None:
     email_id, catalogue, worker_saver, _, _, _ = _start_worker_graph(conn, database_url, storage)
     reviewer_saver = open_checkpointer(database_url)
     try:
@@ -617,7 +625,10 @@ def test_blank_text_is_asked_again_and_the_reply_stays_waiting(
         graph, _, _ = _graph(catalogue, storage, reviewer_saver)
         submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
         refused = submit_reply(
-            graph, conn, TEST_TENANT, email_id,
+            graph,
+            conn,
+            TEST_TENANT,
+            email_id,
             {"action": "send", "reviewer": "copilot", "text": "   "},
         )
         assert refused.outcome == "asked_again"
@@ -637,9 +648,9 @@ def test_reject_cannot_fulfil_drafts_a_refusal_by_default(
     reviewer_saver = open_checkpointer(database_url)
     try:
         graph, _, _ = _graph(catalogue, storage, reviewer_saver)
-        result = submit_review(graph, conn, TEST_TENANT, email_id, {
-            "action": "reject", "reviewer": "r", "reason": "cannot_fulfil"
-        })
+        result = submit_review(
+            graph, conn, TEST_TENANT, email_id, {"action": "reject", "reviewer": "r", "reason": "cannot_fulfil"}
+        )
         outcome = review_outcomes.get(conn, TEST_TENANT, email_id)
         reply = client_replies.get(conn, TEST_TENANT, email_id)
         assert result.outcome == "rejected"
@@ -657,9 +668,7 @@ def test_reject_duplicate_ends_without_a_reply(
     reviewer_saver = open_checkpointer(database_url)
     try:
         graph, _, _ = _graph(catalogue, storage, reviewer_saver)
-        submit_review(graph, conn, TEST_TENANT, email_id, {
-            "action": "reject", "reviewer": "r", "reason": "duplicate"
-        })
+        submit_review(graph, conn, TEST_TENANT, email_id, {"action": "reject", "reviewer": "r", "reason": "duplicate"})
         assert client_replies.get(conn, TEST_TENANT, email_id) is None
         assert graph.get_state({"configurable": {"thread_id": f"tenant-{TEST_TENANT}:email-{email_id}"}}).next == ()
     finally:
@@ -674,9 +683,13 @@ def test_reject_duplicate_with_notify_drafts_a_refusal(
     reviewer_saver = open_checkpointer(database_url)
     try:
         graph, _, _ = _graph(catalogue, storage, reviewer_saver)
-        submit_review(graph, conn, TEST_TENANT, email_id, {
-            "action": "reject", "reviewer": "r", "reason": "duplicate", "notify_client": True
-        })
+        submit_review(
+            graph,
+            conn,
+            TEST_TENANT,
+            email_id,
+            {"action": "reject", "reviewer": "r", "reason": "duplicate", "notify_client": True},
+        )
         reply = client_replies.get(conn, TEST_TENANT, email_id)
         assert reply is not None and reply.kind == "rejection"
     finally:
@@ -748,7 +761,10 @@ def test_reply_resume_error_releases_the_claim(
         submit_review(graph, conn, TEST_TENANT, email_id, {"action": "approve", "reviewer": "r"})
         with pytest.raises(RuntimeError, match="resume failed"):
             submit_reply(
-                RaisingResumeGraph(graph), conn, TEST_TENANT, email_id,
+                RaisingResumeGraph(graph),
+                conn,
+                TEST_TENANT,
+                email_id,
                 {"action": "send", "reviewer": "copilot"},
             )
         assert client_replies.get(conn, TEST_TENANT, email_id).status == "waiting"
@@ -817,10 +833,13 @@ NAMED_WORDS = "test product"  # matches PRODUCT by search, and is what the learn
 
 def _named_order() -> ExtractedOrder:
     """A named line WITHOUT a code: resolved by search the first time, so a synonym is learned on approval."""
-    return ExtractedOrder(lines=[
-        ExtractedLine(raw_text="1 test product", quantity=1, unit="piece",
-                      product=ProductInfo(kind="named", text=NAMED_WORDS)),
-    ])
+    return ExtractedOrder(
+        lines=[
+            ExtractedLine(
+                raw_text="1 test product", quantity=1, unit="piece", product=ProductInfo(kind="named", text=NAMED_WORDS)
+            ),
+        ]
+    )
 
 
 def _ingest_copy(conn: psycopg.Connection, storage: LocalStorage, n: int) -> int:

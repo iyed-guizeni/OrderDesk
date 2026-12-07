@@ -1,14 +1,12 @@
-"""Prompts for the Extract step (new_order workflow). The output format comes from ExtractedOrder.
-
-"""
+"""Prompts for the Extract step (new_order workflow). The output format comes from ExtractedOrder."""
 
 from collections.abc import Sequence
 from datetime import datetime
 
 from orderdesk.domain.email import EmailContext
 
-MAX_BODY_CHARS = 20_000         # Extract must see the whole order, unlike Classify
-MAX_ATTACHMENT_CHARS = 20_000   # per attachment
+MAX_BODY_CHARS = 20_000  # Extract must see the whole order, unlike Classify
+MAX_ATTACHMENT_CHARS = 20_000  # per attachment
 CUT_MARK = "\n[... text cut: too long ...]"
 
 EXTRACT_SYSTEM_PROMPT = """\
@@ -100,9 +98,9 @@ def build_user_prompt(
 ) -> str:
     """attachment_texts: (filename, text) of each readable attachment, read with documents.text.extract_text."""
     return EXTRACT_USER_PROMPT.format(
-        email_date=f"{email.sent_at:%A %Y-%m-%d}",   # the weekday helps with "vendredi", "lundi prochain"
+        email_date=f"{email.sent_at:%A %Y-%m-%d}",  # the weekday helps with "vendredi", "lundi prochain"
         is_reply="yes" if email.is_reply else "no",
-        subject=email.subject or "(no subject)",    
+        subject=email.subject or "(no subject)",
         body=_cut(email.body, MAX_BODY_CHARS) or "(empty)",
         attachments=_attachments_block(attachment_texts, unreadable),
     )

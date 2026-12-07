@@ -27,8 +27,14 @@ def make_extract_node(llm: ChatLike, profile: str, storage: Storage) -> Callable
 
         issues = check_grounding(output, email.subject, email.body, [text for _, text in readable])
         for issue in issues:  # counted in production: a rising rate means the model or the emails changed
-            log.warning("grounding issue %s on line %s: %r (tenant %s, email %s)",
-                        issue.kind, issue.line_index, issue.value, email.tenant_id, email.email_id)
+            log.warning(
+                "grounding issue %s on line %s: %r (tenant %s, email %s)",
+                issue.kind,
+                issue.line_index,
+                issue.value,
+                email.tenant_id,
+                email.email_id,
+            )
         return {"extracted_order": output, "grounding_issues": issues}
 
     return extract_order

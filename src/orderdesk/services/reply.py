@@ -6,10 +6,11 @@ from langgraph.types import Command
 from langsmith import Client
 from pydantic import BaseModel, ConfigDict
 
-from orderdesk.db import client_replies, email_workflows
+from orderdesk.db import client_replies, email_workflows, events
 from orderdesk.domain.reply import ReplyDecision, ReplyDraft
 from orderdesk.services.review import as_model, pending_interrupt
 from orderdesk.tracing import workflow_trace
+from orderdesk.workflow.events import stream_graph
 
 
 class ReplyResult(BaseModel):
@@ -50,7 +51,7 @@ def submit_reply(
     try:
         if pending is not None and pending.get("kind") == "reply":
             with workflow_trace(tracing_client):
-                graph.invoke(Command(resume=decision), config)
+                stream_graph(graph, Command(resume=decision), config, events.make_sink(conn, tenant_id, email_id))
             finished_earlier = False
     except Exception:
         client_replies.release(conn, tenant_id, email_id)

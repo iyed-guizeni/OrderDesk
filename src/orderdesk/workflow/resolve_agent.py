@@ -12,7 +12,7 @@ from langgraph.graph import END
 from langsmith import traceable, tracing_context
 from langsmith.run_helpers import get_current_run_tree
 
-from orderdesk.agents.resolver_agent import MAX_MODEL_CALLS, run_resolver_agent
+from orderdesk.agents.resolver_agent import MAX_MODEL_CALLS, ToolCallListener, ToolCallReport, run_resolver_agent
 from orderdesk.agents.resolver_checks import check_proposal
 from orderdesk.agents.resolver_tools import make_resolver_tools
 from orderdesk.catalogue.ports import ErpPort, ProductSearch
@@ -21,6 +21,7 @@ from orderdesk.domain.extraction import ExtractedLine
 from orderdesk.domain.resolution import LineResolution
 from orderdesk.llm.client import AllProvidersFailed, ToolBindable
 from orderdesk.prompts.resolver_agent import build_system_prompt, build_user_prompt
+from orderdesk.workflow.events import TOOL_CALL, stream_writer
 from orderdesk.workflow.state import WorkflowState
 
 log = logging.getLogger(__name__)
@@ -49,19 +50,30 @@ def _failed(resolution: LineResolution, why: str) -> LineResolution:
 def _trace_inputs(inputs: dict) -> dict:
     """What the LangSmith trace keeps of agent_line's inputs: no ERP objects, no customer name or address."""
     resolution, line = inputs["resolution"], inputs["line"]
-    return {"line_index": resolution.line_index, "reason": resolution.reason, "line": line.raw_text,
-            "customer_known": inputs["customer"] is not None}
+    return {
+        "line_index": resolution.line_index,
+        "reason": resolution.reason,
+        "line": line.raw_text,
+        "customer_known": inputs["customer"] is not None,
+    }
 
 
 @traceable(name="resolver_agent_line", process_inputs=_trace_inputs)  # one run per line: agent + code checks
 def agent_line(
-    llm: ToolBindable, system_prompt: str, line: ExtractedLine, resolution: LineResolution,
-    customer: Customer | None, erp: ErpPort, search: ProductSearch, metadata: dict | None = None,
+    llm: ToolBindable,
+    system_prompt: str,
+    line: ExtractedLine,
+    resolution: LineResolution,
+    customer: Customer | None,
+    erp: ErpPort,
+    search: ProductSearch,
+    metadata: dict | None = None,
+    on_tool_call: ToolCallListener | None = None,
 ) -> LineResolution:
     tools = make_resolver_tools(erp, search, customer)  # built here, per line: never bound to another customer
     metadata = {**(metadata or {}), "line_index": resolution.line_index, "reason": resolution.reason}
     try:
-        run = run_resolver_agent(llm, tools, system_prompt, build_user_prompt(line, resolution), metadata)
+        run = run_resolver_agent(llm, tools, system_prompt, build_user_prompt(line, resolution), metadata, on_tool_call)
     except AllProvidersFailed as error:
         log.error("resolver agent could not run (line %s): %s", resolution.line_index, error)
         return _failed(resolution, "the agent could not run (LLM providers failed)")
@@ -72,8 +84,15 @@ def agent_line(
     if product is None:
         log.warning("resolver agent proposal rejected (line %s): %s", resolution.line_index, problem)
         return _failed(resolution, f"proposal rejected: {problem}")
-    return LineResolution(line_index=resolution.line_index, status="resolved", product=product, method="agent",
-                          candidates=resolution.candidates, evidence=run.proposal.evidence, next_step="done")
+    return LineResolution(
+        line_index=resolution.line_index,
+        status="resolved",
+        product=product,
+        method="agent",
+        candidates=resolution.candidates,
+        evidence=run.proposal.evidence,
+        next_step="done",
+    )
 
 
 def make_resolve_agent_node(
@@ -86,13 +105,44 @@ def make_resolve_agent_node(
             raise ValueError("cannot run the agent before resolve")
         order = state.resolved_order
         ids = {"tenant_id": state.email.tenant_id, "email_id": state.email.email_id}
+        # The fresh Context below (agent-only tracing) is EMPTY: LangGraph's run is not in it, and the stream
+        # writer looks the run up each time it is called. So keep this node's context and send each tool call
+        # from inside it: the agent still runs in its fresh context, only the short write steps back.
+        write = stream_writer()
+        node_context = contextvars.copy_context()
+
+        def listener_for(line_index: int) -> ToolCallListener:
+            def report(call: ToolCallReport) -> None:
+                message = {
+                    "type": TOOL_CALL,
+                    "node": "resolve_agent",
+                    "line": line_index,
+                    "tool": call.tool,
+                    "args": call.args,
+                    "result": call.result,
+                    "call": call.model_calls,
+                    "max_calls": MAX_MODEL_CALLS,
+                }
+                node_context.run(write, message)
+
+            return report
 
         def run_lines() -> list[LineResolution]:
             with tracing_context(enabled=agent_tracing(), metadata=ids):
                 return [
-                    agent_line(llm, system_prompt, state.extracted_order.lines[r.line_index], r, order.customer,
-                               erp, search, ids)
-                    if r.next_step == "agent" else r
+                    agent_line(
+                        llm,
+                        system_prompt,
+                        state.extracted_order.lines[r.line_index],
+                        r,
+                        order.customer,
+                        erp,
+                        search,
+                        ids,
+                        listener_for(r.line_index),
+                    )
+                    if r.next_step == "agent"
+                    else r
                     for r in order.lines
                 ]
 

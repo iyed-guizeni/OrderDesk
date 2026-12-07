@@ -6,8 +6,12 @@ from orderdesk.domain.resolution import Method
 from orderdesk.domain.review import RejectReason
 
 LineChangeKind = Literal[
-    "unchanged", "filled", "code_changed", "quantity_changed",
-    "code_and_quantity_changed", "removed",
+    "unchanged",
+    "filled",
+    "code_changed",
+    "quantity_changed",
+    "code_and_quantity_changed",
+    "removed",
 ]
 
 

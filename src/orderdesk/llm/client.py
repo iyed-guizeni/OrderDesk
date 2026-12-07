@@ -44,7 +44,8 @@ class AllProvidersFailed(Exception):
         self.errors = errors
 
 
-# sorting errors 
+# sorting errors
+
 
 def _status_code(error: Exception) -> int | None:
     """Find an HTTP status code on the exceptions raised by the provider SDKs"""
@@ -65,9 +66,9 @@ def classify_error(error: Exception) -> ErrorKind:
     status = _status_code(error)
     if status is not None:
         if status in (408, 409, 429) or status >= 500:
-            return "temporary"   # timeout, rate limit, provider down
+            return "temporary"  # timeout, rate limit, provider down
         if 400 <= status < 500:
-            return "permanent"   # bad key (401/403), unknown model (404), bad request (400)
+            return "permanent"  # bad key (401/403), unknown model (404), bad request (400)
     name = type(error).__name__.lower()
     if "ratelimit" in name or "timeout" in name or "connection" in name:
         return "temporary"
@@ -76,9 +77,10 @@ def classify_error(error: Exception) -> ErrorKind:
 
 # fallback
 
+
 @dataclass(frozen=True)
 class Provider:
-    name: str        
+    name: str
     llm: ChatLike
 
 
@@ -95,13 +97,14 @@ class CallRecord:
 class FallbackLLM:
     """A ChatLike that tries each provider in order. Nodes use it exactly like one model."""
 
-    def __init__(self, providers: Sequence[Provider], schema: type[BaseModel],
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(
+        self, providers: Sequence[Provider], schema: type[BaseModel], sleep: Callable[[float], None] = time.sleep
+    ) -> None:
         if not providers:
             raise ValueError("FallbackLLM needs at least one provider")
         self.providers = list(providers)
         self.schema = schema
-        self.sleep = sleep            # replaced by a no-op in tests, so they do not wait
+        self.sleep = sleep  # replaced by a no-op in tests, so they do not wait
         self.last_call = CallRecord()
 
     def invoke(self, messages: Sequence[BaseMessage], /) -> Any:
@@ -120,9 +123,9 @@ class FallbackLLM:
                     log.warning("LLM call failed: %s", record.errors[-1])
                     if kind == "permanent":
                         log.error("check the configuration of %s", provider.name)
-                        break                                   # this provider will not work: next one
+                        break  # this provider will not work: next one
                     if attempt < ATTEMPTS_PER_PROVIDER and kind == "temporary":
-                        self.sleep(WAIT_SECONDS[attempt - 1])   # give the provider a moment
+                        self.sleep(WAIT_SECONDS[attempt - 1])  # give the provider a moment
                     continue
                 record.provider = provider.name
                 record.seconds = round(time.perf_counter() - start, 2)
@@ -138,7 +141,8 @@ class FallbackLLM:
         return FallbackLLM(providers, AIMessage, self.sleep)
 
 
-#  real providers 
+#  real providers
+
 
 def make_chat(provider: str, model: str) -> Any:
     """One provider's chat model. max_retries=0: FallbackLLM decides about retries."""
@@ -158,14 +162,26 @@ def make_chat(provider: str, model: str) -> Any:
         import os
         from langchain_openai import ChatOpenAI
 
-        chat = ChatOpenAI(model=model, base_url="https://integrate.api.nvidia.com/v1",
-        api_key=os.environ["NVIDIA_API_KEY"], temperature=0, timeout=60, max_retries=0)
+        chat = ChatOpenAI(
+            model=model,
+            base_url="https://integrate.api.nvidia.com/v1",
+            api_key=os.environ["NVIDIA_API_KEY"],
+            temperature=0,
+            timeout=60,
+            max_retries=0,
+        )
     elif provider == "apinex":
         import os
         from langchain_openai import ChatOpenAI
 
-        chat = ChatOpenAI(model=model, base_url="https://api.apinex.bond/v1",
-        api_key=os.environ["APINEX_API_KEY"], temperature=0, timeout=60, max_retries=0)
+        chat = ChatOpenAI(
+            model=model,
+            base_url="https://api.apinex.bond/v1",
+            api_key=os.environ["APINEX_API_KEY"],
+            temperature=0,
+            timeout=60,
+            max_retries=0,
+        )
     else:
         raise ValueError(f"unknown provider {provider!r}")
     return chat

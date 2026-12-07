@@ -37,9 +37,7 @@ def family_row(products: list[Product]) -> str:
     if len(products) == 1:
         return product_row(products[0])
     first = products[0]
-    finishes = ", ".join(
-        f"{_finish(p.finish)}={p.code}" + ("" if p.active else " (discontinued)") for p in products
-    )
+    finishes = ", ".join(f"{_finish(p.finish)}={p.code}" + ("" if p.active else " (discontinued)") for p in products)
     return f"{first.name} | sold by {first.uom} | {len(products)} finishes: {finishes}"
 
 

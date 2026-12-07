@@ -8,9 +8,18 @@ from langsmith import Client, tracing_context
 
 REDACTED = "[redacted]"
 SENSITIVE_KEYS = {
-    "sender", "from_address", "reply_to", "to", "cc", "message_id", "in_reply_to",
-    "references", "storage_key", "sha256",
-    "customer_name_as_written", "contact_name",  # Extract's copies of the signature (the body itself stays)
+    "sender",
+    "from_address",
+    "reply_to",
+    "to",
+    "cc",
+    "message_id",
+    "in_reply_to",
+    "references",
+    "storage_key",
+    "sha256",
+    "customer_name_as_written",
+    "contact_name",  # Extract's copies of the signature (the body itself stays)
 }
 EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 

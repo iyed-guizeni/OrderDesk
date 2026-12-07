@@ -4,8 +4,8 @@ from orderdesk.documents.text import extract_text
 from orderdesk.domain.email import EmailContext
 from orderdesk.storage import Storage
 
-SHORT_BODY_WORDS = 20      # below this, the body alone is not enough to classify
-MAX_EXCERPT_CHARS = 1500   # enough to see what the document is
+SHORT_BODY_WORDS = 20  # below this, the body alone is not enough to classify
+MAX_EXCERPT_CHARS = 1500  # enough to see what the document is
 
 
 def add_attachment_excerpt(email: EmailContext, storage: Storage) -> EmailContext:

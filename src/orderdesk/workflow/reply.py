@@ -47,10 +47,12 @@ def make_draft_reply_node(llm: ChatLike | None, profile: str) -> Callable[[Workf
             drafted_by = "template"
         else:
             try:
-                answer = llm.invoke([
-                    SystemMessage(content=system_prompt),
-                    HumanMessage(content=build_user_prompt(state.email, kind)),
-                ])
+                answer = llm.invoke(
+                    [
+                        SystemMessage(content=system_prompt),
+                        HumanMessage(content=build_user_prompt(state.email, kind)),
+                    ]
+                )
             except AllProvidersFailed:
                 LOGGER.warning(
                     "reply drafted from template for tenant %s email %s (LLM failed)",

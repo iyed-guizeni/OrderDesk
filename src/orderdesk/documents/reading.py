@@ -1,5 +1,3 @@
-
-
 from orderdesk.documents.text import extract_text
 from orderdesk.domain.email import EmailContext
 from orderdesk.storage import Storage

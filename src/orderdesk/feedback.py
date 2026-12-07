@@ -78,27 +78,31 @@ def feedback_items(stored: StoredOutcome) -> list[dict]:
         score = None
         comment = "rejected"
 
-    items = [{
-        "trace_id": stored.trace_id,
-        "key": "review_outcome",
-        "score": score,
-        "value": stored.outcome,
-        "comment": comment,
-        "feedback_id": uuid5(stored.trace_id, "review_outcome") if stored.trace_id is not None else None,
-    }]
+    items = [
+        {
+            "trace_id": stored.trace_id,
+            "key": "review_outcome",
+            "score": score,
+            "value": stored.outcome,
+            "comment": comment,
+            "feedback_id": uuid5(stored.trace_id, "review_outcome") if stored.trace_id is not None else None,
+        }
+    ]
 
     if stored.outcome == "corrected":
         changed_lines = [line.model_dump(mode="json") for line in stored.lines if line.kind != "unchanged"]
         unchanged = sum(line.kind == "unchanged" for line in stored.lines)
         share = unchanged / len(stored.lines) if stored.lines else 0.0
-        items.append({
-            "trace_id": stored.trace_id,
-            "key": "line_changes",
-            "score": share,
-            "value": {"lines": changed_lines},
-            "comment": comment,
-            "feedback_id": uuid5(stored.trace_id, "line_changes") if stored.trace_id is not None else None,
-        })
+        items.append(
+            {
+                "trace_id": stored.trace_id,
+                "key": "line_changes",
+                "score": share,
+                "value": {"lines": changed_lines},
+                "comment": comment,
+                "feedback_id": uuid5(stored.trace_id, "line_changes") if stored.trace_id is not None else None,
+            }
+        )
     return items
 
 

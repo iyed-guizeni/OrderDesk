@@ -1,0 +1,145 @@
+"""Run the graph step by step and report each step as an event (for the live demo view).
+
+graph.stream(..., stream_mode=["tasks", "custom"]) tells us, as it happens:
+  - "tasks":  a node started (the chunk has "input"), or finished (it has "result", "error", "interrupts");
+  - "custom": a message a node sent itself with get_stream_writer() (the agent's tool calls).
+
+Facts are WHITELISTED here, per node: labels, counts, codes, totals. Never the email body, the sender's address,
+the client's own wording or an error message (it can contain anything): the events go to the browser.
+"""
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+from langgraph.config import get_stream_writer
+
+EventSink = Callable[..., None]  # sink(event_type, node=None, facts=None, ms=None)
+MAX_LISTED_LINES = 20
+MAX_TOOL_TEXT = 120
+TOOL_CALL = "tool_call"
+GATES = {"review": "review", "reply_gate": "reply"}
+
+
+def _get(value: Any, name: str) -> Any:
+    """A field of a Pydantic model or of a dict (results can be either, e.g. after a checkpoint round-trip)."""
+    if value is None:
+        return None
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
+def _short(value: Any) -> str:
+    text = str(value)
+    return text if len(text) <= MAX_TOOL_TEXT else text[: MAX_TOOL_TEXT - 1] + "…"
+
+
+def _resolution_facts(resolved: Any) -> dict:
+    lines = _get(resolved, "lines") or []
+    listed = []
+    for line in lines[:MAX_LISTED_LINES]:
+        product = _get(line, "product")
+        listed.append(
+            {
+                "line": _get(line, "line_index"),
+                "code": _get(product, "code"),
+                "method": _get(line, "method"),
+                "reason": _get(line, "reason"),
+            }
+        )
+    resolved_count = sum(1 for line in lines if _get(line, "status") == "resolved")
+    return {"resolved": resolved_count, "lines": len(lines), "items": listed}
+
+
+def _draft_facts(draft: Any) -> dict:
+    lines = _get(draft, "lines") or []
+    issues = len(_get(draft, "order_issues") or []) + sum(len(_get(line, "issues") or []) for line in lines)
+    return {"lines": len(lines), "total": _get(draft, "total"), "issues": issues}
+
+
+def node_facts(node: str, update: dict) -> dict:
+    """The few facts the browser may show for a finished node. Unknown nodes show none."""
+    if node == "classification":
+        found = update.get("classification")
+        return {
+            "label": _get(found, "label"),
+            "confidence": _get(found, "confidence"),
+            "also_contains": list(_get(found, "also_contains") or []),
+        }
+    if node == "new_order":
+        order = update.get("extracted_order")
+        return {"lines": len(_get(order, "lines") or []), "po": _get(order, "po_number")}
+    if node in {"resolve", "choose", "resolve_agent"}:
+        return _resolution_facts(update.get("resolved_order"))
+    if node == "validate":
+        return _draft_facts(update.get("draft_order"))
+    if node == "review":
+        decision = update.get("review_decision")
+        facts = {"decision": _get(decision, "action"), "changes": len(_get(decision, "changes") or [])}
+        approved = update.get("approved_order")
+        if approved is not None:
+            facts["total"] = _get(approved, "total")
+        return facts
+    if node == "write_draft":
+        return {"quotation": update.get("erp_quotation_id")}
+    if node == "learn":
+        return {"learned": update.get("learned_aliases", 0), "forgotten": update.get("forgotten_aliases", 0)}
+    if node == "draft_reply":
+        reply = update.get("reply_draft")
+        return {
+            "language": _get(reply, "language"),
+            "kind": _get(reply, "kind"),
+            "drafted_by": _get(reply, "drafted_by"),
+        }
+    if node == "reply_gate":
+        return {"decision": _get(update.get("reply_decision"), "action")}
+    return {}
+
+
+def tool_call_facts(chunk: dict) -> dict:
+    """The whitelisted part of an agent tool-call message (see resolve_agent.report_tool_call)."""
+    args = chunk.get("args") or {}
+    return {
+        "line": chunk.get("line"),
+        "tool": chunk.get("tool"),
+        "args": {str(key): _short(value) for key, value in list(args.items())[:5]},
+        "result": _short(chunk.get("result", "")),
+        "call": chunk.get("call"),
+        "max_calls": chunk.get("max_calls"),
+    }
+
+
+def stream_writer() -> Callable[[dict], None]:
+    """LangGraph's writer for custom stream messages, or a no-op outside a graph run (e.g. a node unit test)."""
+    try:
+        return get_stream_writer()
+    except RuntimeError:
+        return lambda _chunk: None
+
+
+def stream_graph(graph, graph_input, config: dict, sink: EventSink) -> bool:
+    """Run (or resume) the graph, reporting every step to sink. Returns True if it paused at a human gate.
+    An error is reported as node_failed (no message: it can contain anything), then raised as before."""
+    started: dict[str, float] = {}
+    paused = False
+    for mode, chunk in graph.stream(graph_input, config, stream_mode=["tasks", "custom"]):
+        if mode == "custom":
+            if isinstance(chunk, dict) and chunk.get("type") == TOOL_CALL:
+                sink(TOOL_CALL, chunk.get("node"), tool_call_facts(chunk))
+            continue
+        name = chunk["name"]
+        if "input" in chunk:  # a node started
+            started[chunk["id"]] = time.monotonic()
+            sink("node_started", name)
+            continue
+        begun = started.pop(chunk["id"], None)
+        ms = round((time.monotonic() - begun) * 1000) if begun is not None else None
+        if chunk.get("error") is not None:
+            sink("node_failed", name, {}, ms)
+        elif chunk.get("interrupts"):
+            paused = True
+            sink("waiting", name, {"gate": GATES.get(name, name)}, ms)
+        else:
+            sink("node_finished", name, node_facts(name, chunk.get("result") or {}), ms)
+    if not paused:
+        sink("finished")
+    return paused

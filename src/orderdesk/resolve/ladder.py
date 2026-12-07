@@ -32,8 +32,13 @@ def next_step(reason: Reason, customer_known: bool) -> NextStep:
 
 
 def _unresolved(index: int, reason: Reason, customer: Customer | None, candidates=()) -> LineResolution:
-    return LineResolution(line_index=index, status="unresolved", reason=reason, candidates=list(candidates),
-                          next_step=next_step(reason, customer is not None))
+    return LineResolution(
+        line_index=index,
+        status="unresolved",
+        reason=reason,
+        candidates=list(candidates),
+        next_step=next_step(reason, customer is not None),
+    )
 
 
 def alias_words(line: ExtractedLine) -> str:
@@ -42,7 +47,11 @@ def alias_words(line: ExtractedLine) -> str:
 
 
 def resolve_line(
-    index: int, line: ExtractedLine, customer: Customer | None, erp: ErpPort, search: ProductSearch,
+    index: int,
+    line: ExtractedLine,
+    customer: Customer | None,
+    erp: ErpPort,
+    search: ProductSearch,
     aliases: AliasStore,
 ) -> LineResolution:
     product = line.product
@@ -56,14 +65,14 @@ def resolve_line(
         code = aliases.find_alias(customer.id, words)
         found = erp.get_product(code) if code else None
         if found is not None:  # an alias to a product deleted from the ERP is ignored
-            return LineResolution(line_index=index, status="resolved", product=found, method="alias",
-                                  next_step="done")
+            return LineResolution(line_index=index, status="resolved", product=found, method="alias", next_step="done")
 
     if product.code_as_written:
         found = erp.get_product(product.code_as_written)
         if found is not None:
-            return LineResolution(line_index=index, status="resolved", product=found, method="exact_code",
-                                  next_step="done")
+            return LineResolution(
+                line_index=index, status="resolved", product=found, method="exact_code", next_step="done"
+            )
 
     query = " ".join(part for part in (product.code_as_written, words) if part)
     if not query:
@@ -75,8 +84,14 @@ def resolve_line(
 
     close = [c for c in candidates if candidates[0].score - c.score < MIN_GAP]
     if len(close) == 1:
-        return LineResolution(line_index=index, status="resolved", product=close[0].product, method="search",
-                              candidates=candidates, next_step="done")
+        return LineResolution(
+            line_index=index,
+            status="resolved",
+            product=close[0].product,
+            method="search",
+            candidates=candidates,
+            next_step="done",
+        )
     return _unresolved(index, _why_close(close, line), customer, candidates)
 
 

@@ -7,5 +7,5 @@ def route_email(state: WorkflowState) -> str:
         raise ValueError("cannot route an email before classification")
 
     if state.classification.confidence == "low" or state.classification.also_contains:
-        return 'triage'
+        return "triage"
     return state.classification.label

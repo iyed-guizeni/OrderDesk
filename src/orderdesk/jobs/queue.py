@@ -16,8 +16,8 @@ import psycopg
 PROCESS_EMAIL = "process_email"
 SEND_FEEDBACK = "send_feedback"
 
-DEFAULT_STALE_AFTER = timedelta(minutes=10)   # a running job older than this is considered abandoned
-DEFAULT_MAX_RUNNING_PER_TENANT = 2            # at most 2 jobs of one company running at once
+DEFAULT_STALE_AFTER = timedelta(minutes=10)  # a running job older than this is considered abandoned
+DEFAULT_MAX_RUNNING_PER_TENANT = 2  # at most 2 jobs of one company running at once
 DEFAULT_MAX_ATTEMPTS = 3
 RETRY_DELAYS = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10))
 
@@ -112,9 +112,7 @@ def retry_delay(attempts: int) -> timedelta:
     return RETRY_DELAYS[min(attempts, len(RETRY_DELAYS)) - 1]
 
 
-def mark_failed(
-    conn: psycopg.Connection, job: Job, error: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS
-) -> str:
+def mark_failed(conn: psycopg.Connection, job: Job, error: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> str:
     """Record a failure. The job waits for its retry delay, or becomes 'failed' after max_attempts.
 
     Returns the new status.

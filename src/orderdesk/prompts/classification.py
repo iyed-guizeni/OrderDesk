@@ -67,22 +67,21 @@ Subject: {subject}
 {attachment_block}
 """
 MAX_BODY_CHARS = 6000
-def build_user_prompt(emailContext: EmailContext)->str:
-   return CLASSIFICATION_USER_PROMPT.format(
-      is_reply= "yes" if emailContext.is_reply else "no",
-      attachments = ", ".join(a.filename for a in emailContext.attachments) or "none",
-      subject= emailContext.subject if emailContext.subject else "(no subject)",
-      body = emailContext.body[:MAX_BODY_CHARS],
-      attachment_block=(
-            f"\n<attachment>\n{emailContext.attachment_excerpt}\n</attachment>\n" if emailContext.attachment_excerpt else ""
+
+
+def build_user_prompt(emailContext: EmailContext) -> str:
+    return CLASSIFICATION_USER_PROMPT.format(
+        is_reply="yes" if emailContext.is_reply else "no",
+        attachments=", ".join(a.filename for a in emailContext.attachments) or "none",
+        subject=emailContext.subject if emailContext.subject else "(no subject)",
+        body=emailContext.body[:MAX_BODY_CHARS],
+        attachment_block=(
+            f"\n<attachment>\n{emailContext.attachment_excerpt}\n</attachment>\n"
+            if emailContext.attachment_excerpt
+            else ""
         ),
-   )
-   
-def build_system_prompt(profile: str)->str:
-   return CLASSIFICATION_SYSTEM_PROMPT.format(
-      business_profile=profile
-   )
-   
+    )
 
 
-
+def build_system_prompt(profile: str) -> str:
+    return CLASSIFICATION_SYSTEM_PROMPT.format(business_profile=profile)

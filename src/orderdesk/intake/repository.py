@@ -1,4 +1,3 @@
-
 import psycopg
 
 from orderdesk.domain.email import AttachmentRef, EmailContext

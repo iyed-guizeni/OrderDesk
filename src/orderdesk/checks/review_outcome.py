@@ -37,9 +37,7 @@ def review_outcome(
             final_code = final.product.code if final.product is not None else None
             final_quantity = final.quantity
             code_changed = (
-                proposed_code is not None
-                and final_code is not None
-                and code_key(proposed_code) != code_key(final_code)
+                proposed_code is not None and final_code is not None and code_key(proposed_code) != code_key(final_code)
             ) or (proposed_code is None) != (final_code is None)
             quantity_changed = proposed.quantity != final.quantity
 
@@ -54,15 +52,17 @@ def review_outcome(
             else:
                 kind = "unchanged"
 
-        outcomes.append(LineOutcome(
-            line_index=proposed.line_index,
-            kind=kind,
-            proposed_code=proposed_code,
-            final_code=final_code,
-            proposed_quantity=proposed.quantity,
-            final_quantity=final_quantity,
-            proposed_by=proposed_by,
-        ))
+        outcomes.append(
+            LineOutcome(
+                line_index=proposed.line_index,
+                kind=kind,
+                proposed_code=proposed_code,
+                final_code=final_code,
+                proposed_quantity=proposed.quantity,
+                final_quantity=final_quantity,
+                proposed_by=proposed_by,
+            )
+        )
 
     overall = "approved_unchanged" if all(line.kind == "unchanged" for line in outcomes) else "corrected"
     if approved is not None:

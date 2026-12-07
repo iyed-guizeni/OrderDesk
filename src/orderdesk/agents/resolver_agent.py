@@ -1,20 +1,20 @@
 """The Resolver agent loop, for ONE line with that line's tools (they are bound to its customer).
 
     START -> agent -> tools_condition -> tools (ToolNode) -> answered? -> END
- 
+
 
 - The final answer is one more tool, AgentProposal: ToolNode validates its arguments, and an invalid answer
   goes back to the model as an error it can fix.
 - Unknown tools, bad arguments and tool failures (e.g. an ERP timeout) are answered as error messages, so the
   run goes on: the model can retry once or answer NONE. A failure's details stay in our logs, not in the prompt.
-- At most MAX_MODEL_CALLS model calls: after that, the tools step goes to END (recursion_limit is only a safety net). The loop never checks the answer against the ERP:
-  that is check_proposal, run by the caller.
+- At most MAX_MODEL_CALLS model calls: after that, the tools step goes to END (recursion_limit is only a safety
+  net). The loop never checks the answer against the ERP: that is check_proposal, run by the caller.
 - It returns an AgentRun: the proposal, how the loop ended (set by code, never by the model) and the whole
   conversation, which the evals read (tools called, tool errors, tokens).
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -31,8 +31,10 @@ from orderdesk.llm.client import ChatLike, ToolBindable
 log = logging.getLogger(__name__)
 
 MAX_MODEL_CALLS = 8
-TOOL_FAILED = ("This tool failed (a problem on our side). Call it once more at most: "
-               "if it already failed before, it is down. Answer from the other tools, or NONE.")
+TOOL_FAILED = (
+    "This tool failed (a problem on our side). Call it once more at most: "
+    "if it already failed before, it is down. Answer from the other tools, or NONE."
+)
 FINAL_ANSWER = AgentProposal.__name__
 
 StopReason = Literal["answered", "no_proposal", "call_limit"]
@@ -43,6 +45,35 @@ class AgentRun:
     proposal: AgentProposal | None  # NOT checked yet
     stop_reason: StopReason  # answered | no_proposal: text without a tool call | call_limit: MAX_MODEL_CALLS reached
     messages: list[AnyMessage]  # the whole conversation, kept even when the limit is hit
+
+
+@dataclass(frozen=True)
+class ToolCallReport:
+    """One finished tool call, for the live demo view (the caller whitelists what is shown)."""
+
+    tool: str
+    args: dict
+    result: str
+    model_calls: int  # model calls so far, out of MAX_MODEL_CALLS
+
+
+ToolCallListener = Callable[[ToolCallReport], None]
+
+
+def report_new_tool_calls(messages: Sequence[AnyMessage], already_seen: int, listener: ToolCallListener) -> None:
+    """Call listener for each ToolMessage after the first already_seen messages, with the call's arguments."""
+    for position in range(already_seen, len(messages)):
+        message = messages[position]
+        if not isinstance(message, ToolMessage):
+            continue
+        earlier = messages[:position]
+        args: dict = {}
+        for previous in reversed(earlier):
+            if isinstance(previous, AIMessage):
+                args = next((call["args"] for call in previous.tool_calls if call["id"] == message.tool_call_id), {})
+                break
+        model_calls = sum(isinstance(item, AIMessage) for item in earlier)
+        listener(ToolCallReport(message.name or "", args, str(message.content), model_calls))
 
 
 @tool(FINAL_ANSWER, args_schema=AgentProposal, response_format="content_and_artifact")
@@ -96,11 +127,16 @@ def build_resolver_agent(llm: ChatLike, tools: Sequence[BaseTool]):
 
 
 def run_resolver_agent(
-    llm: ToolBindable, tools: Sequence[BaseTool], system_prompt: str, user_prompt: str,
+    llm: ToolBindable,
+    tools: Sequence[BaseTool],
+    system_prompt: str,
+    user_prompt: str,
     metadata: dict | None = None,
+    on_tool_call: ToolCallListener | None = None,
 ) -> AgentRun:
     """Run the loop for one line. The proposal is NOT checked yet.
-    metadata: ids for tracing (tenant, email, line, reason). Never the sender address or customer name."""
+    metadata: ids for tracing (tenant, email, line, reason). Never the sender address or customer name.
+    on_tool_call: called after each tool call, as it happens (the demo's live bubbles)."""
     graph = build_resolver_agent(llm.bind_tools([*tools, submit_answer]), tools)
     start = {"messages": [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]}
     metadata = metadata or {}
@@ -111,9 +147,13 @@ def run_resolver_agent(
         "metadata": metadata,
     }
     messages = start["messages"]
+    seen = len(messages)
     try:  # stream, not invoke: the state after each step, so the messages survive GraphRecursionError
         for state in graph.stream(start, config, stream_mode="values"):
             messages = state["messages"]
+            if on_tool_call is not None:
+                report_new_tool_calls(messages, seen, on_tool_call)
+            seen = len(messages)
     except GraphRecursionError:
         return AgentRun(None, "call_limit", messages)
     proposal = _answered(messages)

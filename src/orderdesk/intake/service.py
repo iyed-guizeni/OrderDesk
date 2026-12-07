@@ -45,7 +45,7 @@ def ingest_email(conn: psycopg.Connection, storage: Storage, tenant_id: int, raw
             existing_id = _find_email_id(conn, tenant_id, email.message_id)
             return IngestResult(status="duplicate", email_id=existing_id, message_id=email.message_id)
         _insert_attachments(conn, tenant_id, email_id, email, attachment_keys)
-        #create a job
+        # create a job
         enqueue(conn, tenant_id, email_id)
 
     return IngestResult(status="new", email_id=email_id, message_id=email.message_id)
@@ -65,9 +65,20 @@ def _insert_email(conn: psycopg.Connection, tenant_id: int, email: ParsedEmail, 
         RETURNING id
         """,
         (
-            tenant_id, email.message_id, email.in_reply_to, email.references_ids,
-            email.from_address, email.from_name, email.reply_to, email.to_addresses, email.cc_addresses,
-            email.subject, email.sent_at, email.body_text, raw_key, email.raw_sha256,
+            tenant_id,
+            email.message_id,
+            email.in_reply_to,
+            email.references_ids,
+            email.from_address,
+            email.from_name,
+            email.reply_to,
+            email.to_addresses,
+            email.cc_addresses,
+            email.subject,
+            email.sent_at,
+            email.body_text,
+            raw_key,
+            email.raw_sha256,
         ),
     ).fetchone()
     return row[0] if row else None
@@ -91,7 +102,12 @@ def _insert_attachments(
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
             (
-                tenant_id, email_id, attachment.filename, attachment.content_type,
-                attachment.size_bytes, attachment.sha256, key,
+                tenant_id,
+                email_id,
+                attachment.filename,
+                attachment.content_type,
+                attachment.size_bytes,
+                attachment.sha256,
+                key,
             ),
         )

@@ -10,13 +10,14 @@ from langsmith import Client
 from pydantic import BaseModel, ConfigDict
 
 from orderdesk.checks.review_outcome import review_outcome
-from orderdesk.db import client_replies, email_workflows, review_outcomes
+from orderdesk.db import client_replies, email_workflows, events, review_outcomes
 from orderdesk.domain.draft import DraftOrder
 from orderdesk.domain.reply import ReplyDraft
 from orderdesk.domain.resolution import ResolvedOrder
 from orderdesk.domain.review import ReviewDecision
 from orderdesk.jobs.queue import SEND_FEEDBACK, enqueue
 from orderdesk.tracing import workflow_trace
+from orderdesk.workflow.events import stream_graph
 
 
 def parse_changes(codes: list[str], qtys: list[str], removes: list[str]) -> list[dict]:
@@ -147,14 +148,15 @@ def submit_review(
     snapshot = graph.get_state(config)
     pending = pending_interrupt(snapshot)
     finished_earlier = True
+    sink = events.make_sink(conn, tenant_id, email_id)
     try:
         if pending is not None and pending.get("kind") == "review":
             with workflow_trace(tracing_client):
-                graph.invoke(Command(resume=decision), config)
+                stream_graph(graph, Command(resume=decision), config, sink)
             finished_earlier = False
         elif pending is None and snapshot.next:
             with workflow_trace(tracing_client):
-                graph.invoke(None, config)
+                stream_graph(graph, None, config, sink)
     except Exception:
         email_workflows.finish_review(conn, tenant_id, email_id, "waiting_review", reviewer, None)
         raise

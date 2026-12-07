@@ -1,4 +1,4 @@
-ONDYNA_PROFILE="""Company: ONDYNA, French importer and distributor of CRISTINA taps and shower systems.
+ONDYNA_PROFILE = """Company: ONDYNA, French importer and distributor of CRISTINA taps and shower systems.
 Products: mixers, thermostatic mixers, shower columns, concealed shower sets, hand showers,
 spare parts such as cartridges and diverters. Products exist in many finishes (chrome, matt black,
 brushed black, brushed rose gold, old bronze, brushed metal). References look like PF60375 or PH60251.

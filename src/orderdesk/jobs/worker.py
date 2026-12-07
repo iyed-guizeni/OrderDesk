@@ -9,10 +9,12 @@ import psycopg
 from langgraph.graph.state import CompiledStateGraph
 from langsmith import Client
 
+from orderdesk.db import events
 from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, set_trace_id, start
 from orderdesk.intake.repository import load_email_context
-from orderdesk.jobs.queue import PROCESS_EMAIL, Job, claim, mark_done, mark_failed
+from orderdesk.jobs.queue import DEFAULT_MAX_ATTEMPTS, PROCESS_EMAIL, Job, claim, mark_done, mark_failed
 from orderdesk.tracing import workflow_trace
+from orderdesk.workflow.events import stream_graph
 from orderdesk.workflow.state import WorkflowState
 
 log = logging.getLogger(__name__)
@@ -70,9 +72,14 @@ def make_tenant_process_email(
         set_trace_id(conn, job.tenant_id, job.email_id, run_id)  # saved first: survives a crash after the pause
         config["run_id"] = run_id
         config["metadata"] = {"tenant_id": job.tenant_id, "email_id": job.email_id, "trace_id": str(run_id)}
-        with workflow_trace(tracing_client):
-            result = graph.invoke(WorkflowState(email=email), config)
-        if "__interrupt__" in result:
+        sink = events.make_sink(conn, job.tenant_id, job.email_id)
+        try:
+            with workflow_trace(tracing_client):
+                paused = stream_graph(graph, WorkflowState(email=email), config, sink)
+        except Exception:
+            sink("failed", facts={"will_retry": job.attempts < DEFAULT_MAX_ATTEMPTS})
+            raise
+        if paused:
             mark_waiting_review(conn, job.tenant_id, job.email_id, run_id)
         else:
             mark_finished(conn, job.tenant_id, job.email_id)

@@ -9,15 +9,15 @@ TEMPLATE_TEXT: dict[str, tuple[str, str]] = {
 REASON_SENTENCES: dict[str, dict[str, str]] = {
     "fr": {
         "duplicate": "Nous avons déjà reçu cette commande et elle est en cours de traitement : "
-                      "nous n'enregistrons donc pas ce second envoi.",
+        "nous n'enregistrons donc pas ce second envoi.",
         "not_an_order": "Votre message ne contient pas de commande que nous puissions enregistrer.",
         "cannot_fulfil": "Nous ne sommes malheureusement pas en mesure de donner suite à cette commande en l'état. "
-                         "Nous revenons vers vous rapidement.",
+        "Nous revenons vers vous rapidement.",
         "other": "Nous ne pouvons pas donner suite à cette commande en l'état. Nous revenons vers vous rapidement.",
     },
     "en": {
         "duplicate": "We have already received this order and it is being processed, "
-                     "so we have not recorded this second copy.",
+        "so we have not recorded this second copy.",
         "not_an_order": "Your message does not contain an order we can record.",
         "cannot_fulfil": "Unfortunately, we cannot process this order as it stands. We will get back to you shortly.",
         "other": "We cannot process this order as it stands. We will get back to you shortly.",

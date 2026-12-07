@@ -17,10 +17,37 @@ QUOTE_PREFIX = ">"
 
 # Quantities written as words (FR / EN). Anything else must appear as a number in the line.
 NUMBER_WORDS = {
-    "un": 1, "une": 1, "one": 1, "a": 1, "deux": 2, "two": 2, "trois": 3, "three": 3, "quatre": 4, "four": 4,
-    "cinq": 5, "five": 5, "six": 6, "sept": 7, "seven": 7, "huit": 8, "eight": 8, "neuf": 9, "nine": 9,
-    "dix": 10, "ten": 10, "douze": 12, "twelve": 12, "douzaine": 12, "dozen": 12, "demi douzaine": 6,
-    "half a dozen": 6, "half dozen": 6, "vingtaine": 20, "cent": 100, "hundred": 100,
+    "un": 1,
+    "une": 1,
+    "one": 1,
+    "a": 1,
+    "deux": 2,
+    "two": 2,
+    "trois": 3,
+    "three": 3,
+    "quatre": 4,
+    "four": 4,
+    "cinq": 5,
+    "five": 5,
+    "six": 6,
+    "sept": 7,
+    "seven": 7,
+    "huit": 8,
+    "eight": 8,
+    "neuf": 9,
+    "nine": 9,
+    "dix": 10,
+    "ten": 10,
+    "douze": 12,
+    "twelve": 12,
+    "douzaine": 12,
+    "dozen": 12,
+    "demi douzaine": 6,
+    "half a dozen": 6,
+    "half dozen": 6,
+    "vingtaine": 20,
+    "cent": 100,
+    "hundred": 100,
 }
 # "1 000", "1.000", "1,000", "1,5", "2.5", "12"; separators may be normal or non-breaking spaces
 NUMBER = re.compile(r"\d+(?:[   .,]\d+)*")
@@ -68,7 +95,9 @@ def _quantity_in(quantity: float, raw_text: str) -> bool:
     return any(abs(value - quantity) < 1e-9 for value in values)
 
 
-def check_grounding(order: ExtractedOrder, subject: str, body: str, attachment_texts: Sequence[str]) -> list[GroundingIssue]:
+def check_grounding(
+    order: ExtractedOrder, subject: str, body: str, attachment_texts: Sequence[str]
+) -> list[GroundingIssue]:
     """Issues for everything we cannot find in what the client sent. Empty list = fully grounded."""
     own_body, quoted = _split_quoted(body)
     own = "\n".join([subject, own_body, *attachment_texts])

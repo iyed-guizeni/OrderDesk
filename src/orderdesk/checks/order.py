@@ -183,9 +183,7 @@ def to_quotation_request(approved: DraftOrder, tenant_id: int, email_id: int) ->
             raise ValueError(f"approved line {line.line_index} has no product")
         if line.quantity is None:
             raise ValueError(f"approved line {line.line_index} has no quantity")
-        lines.append(
-            QuotationLine(code=line.product.code, quantity=line.quantity, unit_price=line.unit_price)
-        )
+        lines.append(QuotationLine(code=line.product.code, quantity=line.quantity, unit_price=line.unit_price))
 
     return QuotationRequest(
         origin=orderdesk_origin(tenant_id, email_id),

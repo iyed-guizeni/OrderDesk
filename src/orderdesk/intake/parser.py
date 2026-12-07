@@ -28,7 +28,7 @@ def sha256_hex(data: bytes) -> str:
 
 def parse_email(raw: bytes) -> ParsedEmail:
     """Parse one email. Raises EmailParseError if it has no usable sender."""
-    msg = BytesParser(policy=policy.default).parsebytes(raw) 
+    msg = BytesParser(policy=policy.default).parsebytes(raw)
     raw_sha256 = sha256_hex(raw)
 
     from_name, from_address = _first_address(msg, "From")
@@ -57,6 +57,7 @@ def parse_email(raw: bytes) -> ParsedEmail:
 
 
 # ---------- headers ----------
+
 
 def _header_text(msg: EmailMessage, name: str) -> str | None:
     """Header value as clean text, or None. Never raises on a malformed header."""
@@ -129,6 +130,7 @@ def _sent_at(msg: EmailMessage) -> datetime | None:
 
 # ---------- body ----------
 
+
 def _body_text(msg: EmailMessage) -> str | None:
     """The plain-text body; if there is only HTML, convert it to text."""
     part = msg.get_body(preferencelist=("plain", "html"))
@@ -183,6 +185,7 @@ def html_to_text(html: str) -> str:
 
 
 # ---------- attachments ----------
+
 
 def _attachments(msg: EmailMessage) -> list[ParsedAttachment]:
     result: list[ParsedAttachment] = []
