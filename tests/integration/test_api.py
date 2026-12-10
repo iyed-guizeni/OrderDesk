@@ -93,7 +93,7 @@ class Api:
         self.opener = _make_opener(storage, self.saver)
         self.hash_ip = IpHasher(secrets.token_hex(16))  # a fresh secret: this test's per-IP counter is its own
         self.context = ApiContext(
-            settings=replace(load_settings(), erp_backend="demo"),
+            settings=replace(load_settings(), erp_backend="demo", turnstile_secret=None, turnstile_site_key=None),
             pack=get_pack("rivalia"),
             storage=storage,
             checkpointer=self.saver,
@@ -184,7 +184,14 @@ def test_a_new_sandbox_expires_after_24_hours_with_the_pack_data(api: Api) -> No
     assert sandbox["pack"] == "rivalia"
     assert datetime.fromisoformat(sandbox["expires_at"]) == api.now + timedelta(hours=24)
     assert PostgresDemoErp(api.conn, sandbox["id"]).product_count() == 16
-    assert {sample["key"] for sample in client.get("/api/samples").json()} >= {"fr-order", "en-codes"}
+    samples = {sample["key"]: sample["language"] for sample in client.get("/api/samples").json()}
+    assert samples["fr-order"] == "fr" and samples["en-codes"] == "en"
+
+
+def test_the_public_config_needs_no_sandbox(api: Api) -> None:
+    response = api.client().get("/api/config")
+    assert response.status_code == 200
+    assert response.json() == {"turnstile_site_key": None, "max_subject_chars": 200, "max_email_chars": 5000}
 
 
 def test_creating_again_from_the_same_browser_returns_the_same_sandbox(api: Api) -> None:

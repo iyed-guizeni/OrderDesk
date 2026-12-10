@@ -13,6 +13,7 @@ from orderdesk.profiles.rivalia import (
 
 ONDYNA_SAMPLE = SampleEmail(
     key="fr-order",
+    language="fr",
     sender_name="Julien Morel",
     sender="achats@sanitaire-rhone.example",
     subject="Commande showroom Lyon",

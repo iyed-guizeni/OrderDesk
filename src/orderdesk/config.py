@@ -18,6 +18,7 @@ class Settings:
     emails_per_sandbox_per_day: int = 20
     sandboxes_per_ip_per_day: int = 3
     turnstile_secret: str | None = None  # None: captcha off (local dev only; production must set it)
+    turnstile_site_key: str | None = None  # public: the page needs it to show the widget
     ip_hash_secret: str | None = None  # None: a random one per process (counts reset on restart)
 
 
@@ -32,6 +33,10 @@ def load_settings() -> Settings:
     business_pack = os.environ.get("BUSINESS_PACK", "rivalia")
     if business_pack not in {"rivalia", "ondyna"}:
         raise RuntimeError("BUSINESS_PACK must be rivalia or ondyna")
+    turnstile_secret = os.environ.get("TURNSTILE_SECRET_KEY") or None
+    turnstile_site_key = os.environ.get("TURNSTILE_SITE_KEY") or None
+    if (turnstile_secret is None) != (turnstile_site_key is None):
+        raise RuntimeError("set both TURNSTILE_SECRET_KEY and TURNSTILE_SITE_KEY, or neither (captcha off)")
     return Settings(
         database_url=database_url,
         storage_dir=Path(os.environ.get("STORAGE_DIR", "data/storage")),
@@ -41,7 +46,8 @@ def load_settings() -> Settings:
         llm_calls_per_day=_int_env("LLM_CALLS_PER_DAY", 300),
         emails_per_sandbox_per_day=_int_env("EMAILS_PER_SANDBOX_PER_DAY", 20),
         sandboxes_per_ip_per_day=_int_env("SANDBOXES_PER_IP_PER_DAY", 3),
-        turnstile_secret=os.environ.get("TURNSTILE_SECRET_KEY") or None,
+        turnstile_secret=turnstile_secret,
+        turnstile_site_key=turnstile_site_key,
         ip_hash_secret=os.environ.get("IP_HASH_SECRET") or None,
     )
 

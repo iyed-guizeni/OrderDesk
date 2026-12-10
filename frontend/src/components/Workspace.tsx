@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { api } from "../api/client";
-import type { PersonaKey, Personas, Sample, Sandbox } from "../api/types";
+import type { PersonaKey, Personas, PublicConfig, Sample, Sandbox } from "../api/types";
 import { useEventStream } from "../hooks/useEventStream";
 import { useSandboxData } from "../hooks/useSandboxData";
+import { guide } from "../workflow/guide";
 import { ClientDesk } from "./ClientDesk";
 import { CompanyDesk } from "./CompanyDesk";
 import { FlowDesk } from "./FlowDesk";
 import { Header } from "./Header";
+import { Privacy } from "./Privacy";
 
 export type Task = { emailId: number; gate: "review" | "reply" };
 
 /** The three desks. State shared between them lives here; each desk owns its own details. */
-export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () => void }) {
+export function Workspace({ sandbox, config, onGone }: { sandbox: Sandbox; config: PublicConfig; onGone: () => void }) {
   const { events, connected, historySeq } = useEventStream();
   const { emails, quotations, error, refresh } = useSandboxData(events.length);
   const [samples, setSamples] = useState<Sample[]>([]);
@@ -41,7 +43,10 @@ export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () =>
   );
 
   const running = emails.some((email) => email.job_status === "pending" || email.job_status === "running");
-  const step = tasks.length > 0 ? 3 : running ? 2 : 1;
+  const { step, hint } = guide(
+    emails,
+    personas?.personas.find((p) => p.key === persona),
+  );
 
   async function reset() {
     await api.deleteSandbox().catch(() => undefined);
@@ -66,10 +71,14 @@ export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () =>
           </li>
         ))}
       </ol>
+      <p className="hint" role="status">
+        <b>Next</b> {hint}
+      </p>
       {error && <p className="banner bad">Could not refresh: {error}</p>}
       <div className="desks">
         <ClientDesk
           sandbox={sandbox}
+          config={config}
           samples={samples}
           emails={emails}
           busy={running}
@@ -92,6 +101,7 @@ export function Workspace({ sandbox, onGone }: { sandbox: Sandbox; onGone: () =>
         Real runs, nothing pre-computed: hosted models on free tiers, a read-only agent, and a demo ERP that holds only
         this sandbox's data. Synthetic data only.
       </p>
+      <Privacy captcha={config.turnstile_site_key !== null} />
     </div>
   );
 }

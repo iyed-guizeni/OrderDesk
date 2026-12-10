@@ -17,6 +17,8 @@ from langsmith import Client
 from orderdesk.api.captcha import CaptchaCheck, captcha_off
 from orderdesk.api.event_stream import SSE_MAX_SECONDS, event_stream, last_event_id
 from orderdesk.api.schemas import (
+    MAX_EMAIL_BODY_CHARS,
+    MAX_SUBJECT_CHARS,
     ApproveIn,
     CreateSandboxIn,
     DiscardReplyIn,
@@ -154,6 +156,17 @@ def _role(persona: PersonaKey) -> dict:
 router = APIRouter(prefix="/api")
 
 
+@router.get("/config")
+def config(context: Ctx) -> dict:
+    """Public settings the page needs before any sandbox exists. The Turnstile site key is public by design;
+    None means the captcha is off (local development)."""
+    return {
+        "turnstile_site_key": context.settings.turnstile_site_key,
+        "max_subject_chars": MAX_SUBJECT_CHARS,
+        "max_email_chars": MAX_EMAIL_BODY_CHARS,
+    }
+
+
 @router.post("/sandboxes", status_code=201)
 def create(
     request: Request,
@@ -219,6 +232,7 @@ def samples(tenant: Sandbox) -> list[dict]:
     return [
         {
             "key": sample.key,
+            "language": sample.language,
             "sender_name": sample.sender_name,
             "sender": sample.sender,
             "subject": sample.subject,

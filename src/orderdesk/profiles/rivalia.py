@@ -182,6 +182,7 @@ RIVALIA_PAST_ORDERS = {
 RIVALIA_SAMPLES = [
     SampleEmail(
         key="fr-order",
+        language="fr",
         sender_name="Julien Martin",
         sender="achats@plomberie-durand.example",
         subject="Commande chantier Villeurbanne",
@@ -198,6 +199,7 @@ RIVALIA_SAMPLES = [
     ),
     SampleEmail(
         key="fr-same-as-last-time",
+        language="fr",
         sender_name="Julien Martin",
         sender="achats@plomberie-durand.example",
         subject="Réassort colonnes de douche",
@@ -212,6 +214,7 @@ RIVALIA_SAMPLES = [
     ),
     SampleEmail(
         key="en-order",
+        language="en",
         sender_name="Emma Clarke",
         sender="orders@bathhouse-supply.example",
         subject="New order - PO 5581",
@@ -228,6 +231,7 @@ RIVALIA_SAMPLES = [
     ),
     SampleEmail(
         key="en-codes",
+        language="en",
         sender_name="Emma Clarke",
         sender="orders@bathhouse-supply.example",
         subject="Order - PO 5590",

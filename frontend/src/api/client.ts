@@ -2,10 +2,12 @@
 
 import type {
   AuditEvent,
+  Customer,
   EmailSummary,
   LineChange,
   PersonaKey,
   Personas,
+  PublicConfig,
   Quotation,
   RejectReason,
   Review,
@@ -49,13 +51,17 @@ function describe(detail: unknown): string | undefined {
 }
 
 export const api = {
+  config: () => call<PublicConfig>("GET", "/config"),
   sandbox: () => call<Sandbox>("GET", "/sandbox"),
   createSandbox: (captcha?: string) => call<Sandbox>("POST", "/sandboxes", captcha ? { captcha } : {}),
   deleteSandbox: () => call<void>("DELETE", "/sandbox"),
 
   samples: () => call<Sample[]>("GET", "/samples"),
   personas: () => call<Personas>("GET", "/personas"),
+  customers: () => call<Customer[]>("GET", "/customers"),
   sendSample: (sample: string) => call<{ email_id: number; status: string }>("POST", "/mailbox/send", { sample }),
+  sendText: (sender: string, subject: string, body: string) =>
+    call<{ email_id: number; status: string }>("POST", "/mailbox/send", { sender, subject, body }),
   emails: () => call<EmailSummary[]>("GET", "/emails"),
 
   review: (emailId: number) => call<Review>("GET", `/reviews/${emailId}`),

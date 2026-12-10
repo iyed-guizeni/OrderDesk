@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from orderdesk.domain.catalogue import Customer, PastOrder, Product
 
@@ -9,6 +10,7 @@ class SampleEmail:
     """An email the visitor can send to their sandbox, playing the client."""
 
     key: str
+    language: Literal["fr", "en"]  # for the visitor's language filter
     sender_name: str
     sender: str
     subject: str
