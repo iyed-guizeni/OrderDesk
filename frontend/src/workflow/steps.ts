@@ -11,6 +11,8 @@ export type StepInfo = { label: string; kind: StepKind };
 export const STEPS: Record<string, StepInfo> = {
   classification: { label: "Classify", kind: "llm" },
   new_order: { label: "Extract lines", kind: "llm" },
+  quote_request: { label: "Quote: extract", kind: "llm" },
+  handoff: { label: "Hand-off note", kind: "llm" },
   resolve: { label: "Resolve lines", kind: "code" },
   choose: { label: "Pick a candidate", kind: "llm" },
   resolve_agent: { label: "Resolver agent", kind: "agent" },
@@ -32,13 +34,28 @@ export const KIND_TEXT: Record<StepKind, { name: string; desc: string }> = {
 
 export function stepInfo(node: string | null): StepInfo {
   if (node === null) return { label: "Workflow", kind: "code" };
-  return STEPS[node] ?? { label: node.replace(/_/g, " "), kind: "human" }; // other branches go to a person (triage)
+  return STEPS[boxOf(node)] ?? { label: node.replace(/_/g, " "), kind: "code" };
 }
 
 export function money(amount: unknown): string {
   if (typeof amount !== "number" || !Number.isFinite(amount)) return "–";
   return amount.toLocaleString("en-GB", { style: "currency", currency: "EUR" });
 }
+
+const TEAMS: Record<string, string> = {
+  sales: "the sales team",
+  after_sales: "the after-sales team",
+  accounting: "accounting",
+  logistics: "logistics",
+  none: "nobody (no action needed)",
+};
+
+const REPLY_KINDS: Record<string, string> = {
+  confirmation: "Confirmation",
+  rejection: "Refusal",
+  quote: "Priced reply",
+  acknowledgement: "Acknowledgement",
+};
 
 const LABELS: Record<string, string> = {
   new_order: "new order",
@@ -63,6 +80,13 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
     }
     case "new_order":
       return `${plural(f.lines, "line")} extracted, PO ${f.po ?? "none"}`;
+    case "quote_request":
+      return `${plural(f.lines, "product")} to price`;
+    case "handoff": {
+      const urgent = f.priority === "urgent" ? ", urgent" : "";
+      const by = f.written_by === "code" ? " (note written by code: the model was unavailable)" : "";
+      return `Handed to ${TEAMS[String(f.team)] ?? String(f.team)}${urgent}${by}`;
+    }
     case "resolve":
     case "choose":
     case "resolve_agent": {
@@ -82,7 +106,7 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
     case "learn":
       return `${plural(f.learned, "client wording")} remembered for next time`;
     case "draft_reply":
-      return `Reply drafted in ${String(f.language).toUpperCase()} (${f.drafted_by === "llm" ? "by the model" : "from a template"})`;
+      return `${REPLY_KINDS[String(f.kind)] ?? "Reply"} drafted in ${String(f.language).toUpperCase()} (${f.drafted_by === "llm" ? "by the model" : "from a template"})`;
     case "reply_gate":
       return f.decision === "send" ? "Reply sent to the client" : "Reply discarded";
     default:

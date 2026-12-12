@@ -9,6 +9,7 @@ export type GraphNode = { id: string; x: number; y: number };
 export const NODES: GraphNode[] = [
   { id: "classification", x: 72, y: 180 },
   { id: "new_order", x: 218, y: 180 },
+  { id: "quote_request", x: 218, y: 300 },
   { id: "resolve", x: 364, y: 180 },
   { id: "choose", x: 440, y: 300 },
   { id: "resolve_agent", x: 586, y: 300 },
@@ -18,21 +19,23 @@ export const NODES: GraphNode[] = [
   { id: "learn", x: 928, y: 300 },
   { id: "draft_reply", x: 794, y: 420 },
   { id: "reply_gate", x: 928, y: 420 },
-  { id: "other_intents", x: 218, y: 420 },
+  { id: "handoff", x: 218, y: 420 },
 ];
 
-/** The branches that are still stubs today: a person handles them (shown as one box). */
-export const OTHER_INTENTS = ["triage", "amendment", "cancellation", "quote_request", "after_sales", "other"];
+/** Node names of the old stub branches (events of runs from before the hand-off existed): shown in its box. */
+const OLD_STUBS = ["triage", "amendment", "cancellation", "after_sales", "other"];
 
 /** A workflow node name → the box that shows it. */
 export function boxOf(node: string): string {
-  return OTHER_INTENTS.includes(node) ? "other_intents" : node;
+  return OLD_STUBS.includes(node) ? "handoff" : node;
 }
 
 export const EDGES: [string, string][] = [
   ["classification", "new_order"],
-  ["classification", "other_intents"],
+  ["classification", "quote_request"],
+  ["classification", "handoff"],
   ["new_order", "resolve"],
+  ["quote_request", "resolve"],
   ["resolve", "validate"],
   ["resolve", "choose"],
   ["resolve", "resolve_agent"],
@@ -40,10 +43,12 @@ export const EDGES: [string, string][] = [
   ["choose", "resolve_agent"],
   ["resolve_agent", "validate"],
   ["validate", "review"],
+  ["validate", "draft_reply"], // a request for prices: priced reply, no approval, no ERP write
   ["review", "write_draft"],
   ["review", "draft_reply"], // rejected, and the client is told
   ["write_draft", "learn"],
   ["learn", "draft_reply"],
+  ["handoff", "draft_reply"], // acknowledgement to the client
   ["draft_reply", "reply_gate"],
 ];
 

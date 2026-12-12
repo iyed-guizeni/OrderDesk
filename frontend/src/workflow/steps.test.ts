@@ -73,8 +73,23 @@ group("step states and status", () => {
     expect(runStatus([]).tone).toBe("idle");
   });
 
-  test("unknown branches are shown as a person's step", () => {
-    expect(stepInfo("after_sales")).toEqual({ label: "after sales", kind: "human" });
+  test("the old stub branches are shown as the hand-off", () => {
+    expect(stepInfo("after_sales")).toEqual({ label: "Hand-off note", kind: "llm" });
+  });
+
+  test("a hand-off names the team, and says when code wrote the note", () => {
+    expect(describe(event("node_finished", "handoff", { team: "after_sales", priority: "urgent", written_by: "llm" }))).toBe(
+      "Handed to the after-sales team, urgent",
+    );
+    expect(describe(event("node_finished", "handoff", { team: "sales", priority: "normal", written_by: "code" }))).toBe(
+      "Handed to the sales team (note written by code: the model was unavailable)",
+    );
+  });
+
+  test("the drafted reply says its kind", () => {
+    expect(describe(event("node_finished", "draft_reply", { kind: "quote", language: "fr", drafted_by: "llm" }))).toBe(
+      "Priced reply drafted in FR (by the model)",
+    );
   });
 
   test("money is in euros, and a missing amount is a dash", () => {
@@ -108,11 +123,20 @@ group("the graph view", () => {
     expect(edges.has("resolve>validate")).toBe(false);
   });
 
-  test("stub branches all land in the other-intents box", () => {
+  test("events of the old stub branches land in the hand-off box", () => {
     expect(visitedBoxes([event("node_started", "classification"), event("node_started", "after_sales")])).toEqual([
       "classification",
-      "other_intents",
+      "handoff",
     ]);
+  });
+
+  test("a quote goes from Validate straight to the reply", () => {
+    const quote = ["classification", "quote_request", "resolve", "validate", "draft_reply", "reply_gate"].map((node) =>
+      event("node_started", node),
+    );
+    const edges = travelledEdges(quote);
+    expect(edges.has("validate>draft_reply")).toBe(true);
+    expect(edges.has("validate>review")).toBe(false);
   });
 
   test("the envelope is sealed at the review and ticked once the reply is sent", () => {

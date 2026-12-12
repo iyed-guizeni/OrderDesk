@@ -7,16 +7,16 @@ from langgraph.graph.state import CompiledStateGraph
 from orderdesk.catalogue.ports import AliasStore, AliasWriter, ErpPort, ErpWriter, ProductSearch
 from orderdesk.llm.client import ChatLike, ToolBindable
 from orderdesk.storage import Storage
-from orderdesk.workflow import after_sales, amendment, cancellation, other, quote_request, triage
 from orderdesk.workflow.choose import make_choose_node, needs_choice
 from orderdesk.workflow.classification import make_classify_node
+from orderdesk.workflow.handoff import make_handoff_node
 from orderdesk.workflow.learn import make_learn_node
 from orderdesk.workflow.new_order import make_extract_node
 from orderdesk.workflow.reply import make_draft_reply_node, make_reply_gate_node
 from orderdesk.workflow.resolve import make_resolve_node
 from orderdesk.workflow.resolve_agent import make_resolve_agent_node, needs_agent
 from orderdesk.workflow.review import make_review_node
-from orderdesk.workflow.router import route_email
+from orderdesk.workflow.router import is_quote_request, route_email
 from orderdesk.workflow.state import WorkflowState
 from orderdesk.workflow.validate import make_validate_node
 from orderdesk.workflow.write_draft import make_write_draft_node
@@ -25,6 +25,24 @@ from orderdesk.workflow.write_draft import make_write_draft_node
 def after_resolve(state: WorkflowState) -> Literal["choose", "resolve_agent", "__end__"]:
     """Cheapest first: the one-call LLM choice for ambiguous lines, then the agent, else done."""
     return "choose" if needs_choice(state) == "choose" else needs_agent(state)
+
+
+# Where each route of the classification goes. Everything OrderDesk does not process itself goes to a colleague
+# through the hand-off (amendments and cancellations too, until the Linker agent exists).
+ROUTES = {
+    "new_order": "new_order",
+    "quote_request": "quote_request",
+    "triage": "handoff",
+    "amendment": "handoff",
+    "cancellation": "handoff",
+    "after_sales": "handoff",
+    "other": "handoff",
+}
+
+
+def after_validate(state: WorkflowState) -> Literal["review", "draft_reply"]:
+    """An order waits for approval; a request for prices goes straight to a priced reply (no ERP write)."""
+    return "draft_reply" if is_quote_request(state) else "review"
 
 
 def after_review(state: WorkflowState) -> Literal["write_draft", "draft_reply", "__end__"]:
@@ -50,21 +68,14 @@ def build_graph(
     alias_writer: AliasWriter,
     checkpointer: BaseCheckpointSaver | None = None,
     reply_llm: ChatLike | None = None,
+    handoff_llm: ChatLike | None = None,
 ) -> CompiledStateGraph:
     """The email workflow. Everything it needs is passed in: no API keys or files are touched at import."""
     builder = StateGraph(WorkflowState)
     builder.add_node("classification", make_classify_node(classify_llm, profile))
-    branch_nodes = {
-        "triage": triage.triage,
-        "new_order": make_extract_node(extract_llm, profile, storage),  # becomes a subgraph later
-        "amendment": amendment.amendment,
-        "cancellation": cancellation.cancellation,
-        "quote_request": quote_request.quote_request,
-        "after_sales": after_sales.after_sales,
-        "other": other.other,
-    }
-    for name, node in branch_nodes.items():
-        builder.add_node(name, node)
+    builder.add_node("new_order", make_extract_node(extract_llm, profile, storage))
+    builder.add_node("quote_request", make_extract_node(extract_llm, profile, storage, request="quote"))
+    builder.add_node("handoff", make_handoff_node(handoff_llm, profile))
     builder.add_node("resolve", make_resolve_node(erp, search, aliases))
     builder.add_node("choose", make_choose_node(choose_llm, profile))
     builder.add_node("resolve_agent", make_resolve_agent_node(agent_llm, profile, erp, search))
@@ -76,8 +87,10 @@ def build_graph(
     builder.add_node("reply_gate", make_reply_gate_node())
 
     builder.add_edge(START, "classification")
-    builder.add_conditional_edges("classification", route_email, list(branch_nodes))
+    builder.add_conditional_edges("classification", route_email, ROUTES)
     builder.add_edge("new_order", "resolve")
+    builder.add_edge("quote_request", "resolve")
+    builder.add_edge("handoff", "draft_reply")
     builder.add_conditional_edges(
         "resolve",
         after_resolve,
@@ -85,7 +98,7 @@ def build_graph(
     )
     builder.add_conditional_edges("choose", needs_agent, {"resolve_agent": "resolve_agent", END: "validate"})
     builder.add_edge("resolve_agent", "validate")
-    builder.add_edge("validate", "review")
+    builder.add_conditional_edges("validate", after_validate, {"review": "review", "draft_reply": "draft_reply"})
     builder.add_conditional_edges(
         "review",
         after_review,
@@ -95,7 +108,4 @@ def build_graph(
     builder.add_edge("learn", "draft_reply")
     builder.add_edge("draft_reply", "reply_gate")
     builder.add_edge("reply_gate", END)
-    for name in branch_nodes:
-        if name != "new_order":
-            builder.add_edge(name, END)
     return builder.compile(checkpointer=checkpointer)

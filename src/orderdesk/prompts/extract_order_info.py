@@ -1,13 +1,18 @@
 """Prompts for the Extract step (new_order workflow). The output format comes from ExtractedOrder."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from typing import Literal
 
 from orderdesk.domain.email import EmailContext
 
 MAX_BODY_CHARS = 20_000  # Extract must see the whole order, unlike Classify
 MAX_ATTACHMENT_CHARS = 20_000  # per attachment
 CUT_MARK = "\n[... text cut: too long ...]"
+TASKS = {
+    "order": "Extract the order from this email.",
+    # a request for prices lists products like an order does: same rules, same output
+    "quote": "Extract the products this client asks a price for, as order lines (a request for prices, no order yet).",
+}
 
 EXTRACT_SYSTEM_PROMPT = """\
 You read order emails received by the sales team of the company described in <business> below,
@@ -52,7 +57,7 @@ Examples:
 """
 
 EXTRACT_USER_PROMPT = """\
-Extract the order from this email.
+{task}
 
 <context>
 Email date: {email_date}
@@ -95,9 +100,11 @@ def build_user_prompt(
     email: EmailContext,
     attachment_texts: Sequence[tuple[str, str]] = (),
     unreadable: Sequence[str] = (),
+    request: Literal["order", "quote"] = "order",
 ) -> str:
     """attachment_texts: (filename, text) of each readable attachment, read with documents.text.extract_text."""
     return EXTRACT_USER_PROMPT.format(
+        task=TASKS[request],
         email_date=f"{email.sent_at:%A %Y-%m-%d}",  # the weekday helps with "vendredi", "lundi prochain"
         is_reply="yes" if email.is_reply else "no",
         subject=email.subject or "(no subject)",

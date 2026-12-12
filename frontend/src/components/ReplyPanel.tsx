@@ -1,7 +1,42 @@
 import { useEffect, useState } from "react";
 
 import { api } from "../api/client";
-import type { PersonaKey, StoredReply } from "../api/types";
+import type { Handoff, PersonaKey, StoredReply } from "../api/types";
+
+const GATE_TEXT: Record<StoredReply["kind"], string> = {
+  confirmation: "Confirmation drafted, waiting for you to send it",
+  rejection: "Refusal drafted, waiting for you to send it",
+  quote: "Priced reply drafted, waiting for you to send it",
+  acknowledgement: "Handed to a colleague: the acknowledgement waits for you",
+};
+
+const TEAM_NAMES: Record<Handoff["team"], string> = {
+  sales: "Sales",
+  after_sales: "After-sales",
+  accounting: "Accounting",
+  logistics: "Logistics",
+  none: "Nobody (no action needed)",
+};
+
+/** The internal note: for the company only, never sent to the client. */
+function HandoffNote({ note }: { note: Handoff }) {
+  return (
+    <div className="handoff">
+      <div className="eyebrow">Internal note · not sent to the client</div>
+      <div className="kv">
+        <span>Team</span>
+        <span>
+          {TEAM_NAMES[note.team]}
+          {note.priority === "urgent" && <span className="chip bad">urgent</span>}
+        </span>
+        <span>Why here</span>
+        <span>{note.label === "triage" ? "unclear or mixed request" : note.label.replace(/_/g, " ")}</span>
+        <span>Summary</span>
+        <span>{note.summary ?? "No summary: the model was unavailable, read the email."}</span>
+      </div>
+    </div>
+  );
+}
 
 type Props = { emailId: number; persona: PersonaKey; personaName: string; onDecided: () => void };
 
@@ -37,7 +72,13 @@ export function ReplyPanel({ emailId, persona, personaName, onDecided }: Props) 
   if (reply === null) return <div className="empty">Loading the reply…</div>;
   return (
     <div className="reply">
-      <div className="banner wait">Reply drafted, waiting for you to send it · email #{emailId}</div>
+      <div className="banner wait">
+        {GATE_TEXT[reply.kind]} · email #{emailId}
+      </div>
+      {reply.handoff && <HandoffNote note={reply.handoff} />}
+      {reply.kind === "quote" && (
+        <p className="note">Prices and codes come from the ERP, written by code. The model only wrote the greeting.</p>
+      )}
       <div className="kv">
         <span>Subject</span>
         <span>{reply.subject}</span>

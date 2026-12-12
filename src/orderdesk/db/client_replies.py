@@ -2,24 +2,43 @@ from datetime import timedelta
 from typing import Literal
 
 import psycopg
+from psycopg.types.json import Jsonb
 
+from orderdesk.domain.handoff import Handoff
 from orderdesk.domain.reply import ReplyDraft, StoredReply
 
 CLAIM_STALE_AFTER = timedelta(minutes=10)
 _REPLY_COLUMNS = """
-email_id, kind, language, subject, draft_body, drafted_by, status, final_body, decided_by, created_at, decided_at
+email_id, kind, language, subject, draft_body, drafted_by, status, final_body, decided_by, created_at, decided_at,
+handoff
 """
 
 
-def create_waiting(conn: psycopg.Connection, tenant_id: int, email_id: int, draft: ReplyDraft) -> None:
+def create_waiting(
+    conn: psycopg.Connection,
+    tenant_id: int,
+    email_id: int,
+    draft: ReplyDraft,
+    handoff: Handoff | None = None,
+) -> None:
+    """Idempotent: a retried run finds the row already there."""
     conn.execute(
         """
         INSERT INTO client_replies
-            (email_id, tenant_id, kind, language, subject, draft_body, drafted_by, status)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, 'waiting')
+            (email_id, tenant_id, kind, language, subject, draft_body, drafted_by, status, handoff)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, 'waiting', %s)
         ON CONFLICT (email_id) DO NOTHING
         """,
-        (email_id, tenant_id, draft.kind, draft.language, draft.subject, draft.body, draft.drafted_by),
+        (
+            email_id,
+            tenant_id,
+            draft.kind,
+            draft.language,
+            draft.subject,
+            draft.body,
+            draft.drafted_by,
+            Jsonb(handoff.model_dump(mode="json")) if handoff is not None else None,
+        ),
     )
 
 

@@ -65,7 +65,7 @@ def node_facts(node: str, update: dict) -> dict:
             "confidence": _get(found, "confidence"),
             "also_contains": list(_get(found, "also_contains") or []),
         }
-    if node == "new_order":
+    if node in {"new_order", "quote_request"}:
         order = update.get("extracted_order")
         return {"lines": len(_get(order, "lines") or []), "po": _get(order, "po_number")}
     if node in {"resolve", "choose", "resolve_agent"}:
@@ -84,6 +84,9 @@ def node_facts(node: str, update: dict) -> dict:
         if approved is not None:
             facts["total"] = _get(approved, "total")
         return facts
+    if node == "handoff":  # the summary stays out: it can quote the client
+        note = update.get("handoff")
+        return {"team": _get(note, "team"), "priority": _get(note, "priority"), "written_by": _get(note, "written_by")}
     if node == "write_draft":
         return {"quotation": update.get("erp_quotation_id")}
     if node == "learn":

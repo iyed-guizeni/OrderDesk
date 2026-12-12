@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from orderdesk.domain.reply import ReplyDecision, ReplyDraft, ReplyText
+from orderdesk.domain.reply import ReplyDecision, ReplyDraft, ReplyKind, ReplyText
 from orderdesk.llm.client import AllProvidersFailed, ChatLike
 from orderdesk.prompts.client_reply import build_system_prompt, build_user_prompt
 from orderdesk.reply_text import (
@@ -20,28 +20,32 @@ from orderdesk.reply_text import (
     template_text,
     text_is_safe,
 )
+from orderdesk.workflow.router import is_quote_request
 from orderdesk.workflow.state import WorkflowState
 
 LOGGER = logging.getLogger(__name__)
+
+
+def reply_kind(state: WorkflowState) -> tuple[ReplyKind, str | None]:
+    """Which reply this run needs, and the reject reason for a rejection."""
+    if state.approved_order is not None:
+        if state.erp_quotation_id is None:
+            raise ValueError("draft_reply needs a quotation id for confirmation")
+        return "confirmation", None
+    if state.review_decision is not None and state.review_decision.notifies_client:
+        return "rejection", state.review_decision.reason
+    if state.handoff is not None:
+        return "acknowledgement", None
+    if state.draft_order is not None and is_quote_request(state):
+        return "quote", None
+    raise ValueError("draft_reply needs an approved order, a notifying reject, a hand-off or a quote request")
 
 
 def make_draft_reply_node(llm: ChatLike | None, profile: str) -> Callable[[WorkflowState], dict]:
     system_prompt = build_system_prompt(profile)
 
     def draft_reply(state: WorkflowState) -> dict:
-        kind = "confirmation" if state.approved_order is not None else None
-        reason = None
-        if kind is None:
-            if state.review_decision is not None and state.review_decision.notifies_client:
-                kind = "rejection"
-                reason = state.review_decision.reason
-            else:
-                raise ValueError("draft_reply needs an approved order or a reject that notifies the client")
-
-        if kind == "confirmation":
-            if state.erp_quotation_id is None:
-                raise ValueError("draft_reply needs a quotation id for confirmation")
-
+        kind, reason = reply_kind(state)
         if llm is None:
             text = template_text(guess_language(state.email.body))
             drafted_by = "template"
@@ -86,6 +90,8 @@ def make_draft_reply_node(llm: ChatLike | None, profile: str) -> Callable[[Workf
                     state.approved_order,
                     state.erp_quotation_id,
                     reason,
+                    quote=state.draft_order if kind == "quote" else None,
+                    team=state.handoff.team if state.handoff is not None else None,
                 ),
                 drafted_by=drafted_by,
             )

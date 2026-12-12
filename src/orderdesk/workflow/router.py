@@ -9,3 +9,8 @@ def route_email(state: WorkflowState) -> str:
     if state.classification.confidence == "low" or state.classification.also_contains:
         return "triage"
     return state.classification.label
+
+
+def is_quote_request(state: WorkflowState) -> bool:
+    """A clear request for prices (an uncertain one goes to triage instead)."""
+    return state.classification is not None and route_email(state) == "quote_request"

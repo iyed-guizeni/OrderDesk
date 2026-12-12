@@ -199,6 +199,27 @@ def test_worker_finishes_other_label_and_keeps_its_trace(
         assert run is not None
         assert run.status == "finished"
         assert isinstance(run.trace_id, UUID)  # every run keeps its trace, not only the reviewed ones
+        reply = client_replies.get(conn, TEST_TENANT, email_id)  # handed off: the acknowledgement waits
+        assert (reply.kind, reply.status) == ("acknowledgement", "waiting")
+        assert (reply.handoff.label, reply.handoff.team, reply.handoff.written_by) == ("other", "sales", "code")
+    finally:
+        _close(saver)
+
+
+def test_a_quote_request_waits_as_a_priced_reply_and_writes_nothing_to_the_erp(
+    conn: psycopg.Connection, storage: LocalStorage, database_url: str
+) -> None:
+    email_id, catalogue, saver, graph, _, _ = _start_worker_graph(conn, database_url, storage, label="quote_request")
+    try:
+        assert get_workflow(conn, TEST_TENANT, email_id).status == "finished"
+        reply = client_replies.get(conn, TEST_TENANT, email_id)
+        assert (reply.kind, reply.status, reply.handoff) == ("quote", "waiting", None)
+        assert "TEST-1 Test product" in reply.draft_body
+
+        sent = submit_reply(graph, conn, TEST_TENANT, email_id, {"action": "send", "reviewer": "r"})
+
+        assert sent.outcome == "sent"
+        assert catalogue.draft_quotations == {}  # a quote is only a reply: no draft quotation in the ERP
     finally:
         _close(saver)
 

@@ -5,10 +5,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orderdesk.domain.handoff import Handoff
 from orderdesk.domain.persona import Role
 
 Language = Literal["fr", "en"]
-ReplyKind = Literal["confirmation", "rejection"]
+ReplyKind = Literal["confirmation", "rejection", "quote", "acknowledgement"]
 MAX_REPLY_CHARS = 5_000
 
 
@@ -59,3 +60,4 @@ class StoredReply(BaseModel):
     decided_by: str | None
     created_at: datetime
     decided_at: datetime | None
+    handoff: Handoff | None = None  # internal note shown to the company with an acknowledgement, never sent

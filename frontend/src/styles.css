@@ -291,3 +291,7 @@ textarea { width: 100%; min-height: 220px; border: 1px solid var(--line); border
   .compose input, .compose select, .compose textarea { font-size: 16px; } /* iOS zooms into smaller inputs */
   .log { max-height: 300px; }
 }
+
+/* batch 16: hand-off note in the reply gate */
+.handoff { border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.handoff .chip { margin-left: 6px; }

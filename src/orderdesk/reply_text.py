@@ -1,4 +1,4 @@
-from orderdesk.domain.draft import DraftOrder
+from orderdesk.domain.draft import DraftLine, DraftOrder
 from orderdesk.domain.reply import MAX_REPLY_CHARS, Language, ReplyDecision, ReplyKind, ReplyText
 
 FRENCH_MARKERS = ("bonjour", "merci", "commande", "cordialement", " le ", " la ", " les ", " des ", " pour ")
@@ -23,6 +23,39 @@ REASON_SENTENCES: dict[str, dict[str, str]] = {
         "other": "We cannot process this order as it stands. We will get back to you shortly.",
     },
 }
+TEAM_SENTENCES: dict[str, dict[str, str]] = {
+    "fr": {
+        "sales": "Votre message a été transmis à notre service commercial, qui revient vers vous rapidement.",
+        "after_sales": "Votre message a été transmis à notre service après-vente, qui revient vers vous rapidement.",
+        "accounting": "Votre message a été transmis à notre service comptabilité, qui revient vers vous rapidement.",
+        "logistics": "Votre message a été transmis à notre service logistique, qui revient vers vous rapidement.",
+        "none": "Nous avons bien reçu votre message.",
+    },
+    "en": {
+        "sales": "Your message has been passed on to our sales team, who will get back to you shortly.",
+        "after_sales": "Your message has been passed on to our after-sales team, who will get back to you shortly.",
+        "accounting": "Your message has been passed on to our accounts team, who will get back to you shortly.",
+        "logistics": "Your message has been passed on to our logistics team, who will get back to you shortly.",
+        "none": "We have received your message.",
+    },
+}
+QUOTE_TEXT: dict[str, dict[str, str]] = {
+    "fr": {
+        "intro": "Voici nos prix pour votre demande :",
+        "nothing": "Nous avons bien reçu votre demande de prix et revenons vers vous rapidement avec une offre.",
+        "unavailable": "ce produit n'est plus disponible",
+        "unknown": "nous revenons vers vous sur ce point",
+        "terms": "Prix hors TVA, valables à la date de ce message et sous réserve de disponibilité à la commande.",
+    },
+    "en": {
+        "intro": "Here are our prices for your request:",
+        "nothing": "We have received your request for prices and will get back to you shortly with an offer.",
+        "unavailable": "this product is no longer available",
+        "unknown": "we will get back to you on this item",
+        "terms": "Prices excl. VAT, valid on the date of this message and subject to availability when you order.",
+    },
+}
+MAX_QUOTED_WORDING_CHARS = 120
 MAX_OPENING_CHARS = 600
 MAX_CLOSING_CHARS = 300
 
@@ -69,67 +102,108 @@ def reply_subject(subject: str) -> str:
     return f"Re: {stripped}"
 
 
+def _price_detail(line: DraftLine, language: Language) -> str:
+    if line.unit_price is None:
+        return "prix à confirmer" if language == "fr" else "price to be confirmed"
+    unit = format_number(line.unit_price, language)
+    if line.quantity is None or line.line_total is None:
+        return f"{unit} € HT l'unité" if language == "fr" else f"{unit} € excl. VAT each"
+    line_total = format_number(line.line_total, language)
+    if language == "fr":
+        return f"{unit} € HT l'unité, soit {line_total} € HT"
+    return f"{unit} € excl. VAT each, {line_total} € excl. VAT"
+
+
+def _product_line(line: DraftLine, detail: str, language: Language) -> str:
+    product = line.product
+    if product is None:
+        raise ValueError("a product line needs a product")
+    finish = f" ({product.finish})" if product.finish else ""
+    quantity = f"{format_quantity(line.quantity, language)} × " if line.quantity is not None else ""
+    separator = " : " if language == "fr" else ": "
+    return f"- {quantity}{product.code} {product.name}{finish}{separator}{detail}"
+
+
+def _total(total: float, language: Language) -> str:
+    if language == "fr":
+        return f"Total : {format_number(total, 'fr')} € HT"
+    return f"Total: {format_number(total, 'en')} € excl. VAT"
+
+
+def _confirmation_middle(approved: DraftOrder | None, quotation_id: str | None, language: Language) -> list[str]:
+    if approved is None or quotation_id is None:
+        raise ValueError("confirmation reply needs an approved order and quotation id")
+    for line in approved.lines:
+        if line.product is None:
+            raise ValueError("every approved line needs a product")
+    po = ""
+    if approved.po_number:
+        po = (
+            f" (votre bon de commande : {approved.po_number})"
+            if language == "fr"
+            else f" (your purchase order: {approved.po_number})"
+        )
+    if language == "fr":
+        intro = f"Nous avons préparé votre commande sous la référence {quotation_id}{po}. Récapitulatif :"
+    else:
+        intro = f"We have prepared your order under reference {quotation_id}{po}. Summary:"
+    lines = [_product_line(line, _price_detail(line, language), language) for line in approved.lines]
+    return [intro, *lines, _total(approved.total, language)]
+
+
+def _quote_middle(quote: DraftOrder | None, language: Language) -> list[str]:
+    """Prices come from the ERP through Validate: the model never writes a number."""
+    if quote is None:
+        raise ValueError("a quote reply needs the validated lines")
+    words = QUOTE_TEXT[language]
+    if not quote.lines:
+        return [words["nothing"]]
+    rendered: list[str] = []
+    priced_total = 0.0
+    priced = False
+    for line in quote.lines:
+        if line.product is None:
+            wording = " ".join(line.raw_text.split())[:MAX_QUOTED_WORDING_CHARS]
+            quoted = f"« {wording} »" if language == "fr" else f'"{wording}"'
+            separator = " : " if language == "fr" else ": "
+            rendered.append(f"- {quoted}{separator}{words['unknown']}")
+        elif "discontinued" in line.issues:
+            rendered.append(_product_line(line, words["unavailable"], language))
+        else:
+            rendered.append(_product_line(line, _price_detail(line, language), language))
+            if line.line_total is not None:
+                priced_total += line.line_total
+                priced = True
+    # only what is quoted counts: never Validate's order total, which may include unavailable lines
+    total = [_total(round(priced_total, 2), language)] if priced else []
+    return [words["intro"], *rendered, *total, "", words["terms"]]
+
+
 def render_reply_body(
     kind: ReplyKind,
     text: ReplyText,
     approved: DraftOrder | None,
     quotation_id: str | None,
     reason: str | None,
+    *,
+    quote: DraftOrder | None = None,
+    team: str | None = None,
 ) -> str:
+    """The LLM's opening and closing around facts written by code (codes, prices, references, reasons)."""
     language = text.language
     if kind == "confirmation":
-        if approved is None or quotation_id is None:
-            raise ValueError("confirmation reply needs an approved order and quotation id")
-        for line in approved.lines:
-            if line.product is None:
-                raise ValueError("every approved line needs a product")
-
-        po = ""
-        if approved.po_number:
-            po = (
-                f" (votre bon de commande : {approved.po_number})"
-                if language == "fr"
-                else f" (your purchase order: {approved.po_number})"
-            )
-        if language == "fr":
-            intro = f"Nous avons préparé votre commande sous la référence {quotation_id}{po}. Récapitulatif :"
-        else:
-            intro = f"We have prepared your order under reference {quotation_id}{po}. Summary:"
-
-        rendered_lines: list[str] = []
-        for line in approved.lines:
-            product = line.product
-            if product is None:
-                raise ValueError("every approved line needs a product")
-            qty = format_quantity(line.quantity, language)
-            finish = f" ({product.finish})" if product.finish else ""
-            if language == "fr":
-                if line.unit_price is None:
-                    detail = "prix à confirmer"
-                else:
-                    unit = format_number(line.unit_price, "fr")
-                    line_total = format_number(line.line_total or 0.0, "fr")
-                    detail = f"{unit} € HT l'unité, soit {line_total} € HT"
-                rendered_lines.append(f"- {qty} × {product.code} {product.name}{finish} : {detail}")
-            else:
-                if line.unit_price is None:
-                    detail = "price to be confirmed"
-                else:
-                    unit = format_number(line.unit_price, "en")
-                    line_total = format_number(line.line_total or 0.0, "en")
-                    detail = f"{unit} € excl. VAT each, {line_total} € excl. VAT"
-                rendered_lines.append(f"- {qty} × {product.code} {product.name}{finish}: {detail}")
-
-        if language == "fr":
-            total = f"Total : {format_number(approved.total, 'fr')} € HT"
-        else:
-            total = f"Total: {format_number(approved.total, 'en')} € excl. VAT"
-        body_lines = [text.opening, "", intro, *rendered_lines, total, "", text.closing]
-        return "\n".join(body_lines)
-
-    if reason is None:
-        raise ValueError("rejection reply needs a reason")
-    return f"{text.opening}\n\n{REASON_SENTENCES[language][reason]}\n\n{text.closing}"
+        middle = _confirmation_middle(approved, quotation_id, language)
+    elif kind == "quote":
+        middle = _quote_middle(quote, language)
+    elif kind == "acknowledgement":
+        if team is None:
+            raise ValueError("an acknowledgement needs the team that takes over")
+        middle = [TEAM_SENTENCES[language][team]]
+    else:
+        if reason is None:
+            raise ValueError("rejection reply needs a reason")
+        middle = [REASON_SENTENCES[language][reason]]
+    return "\n".join([text.opening, "", *middle, "", text.closing])
 
 
 def check_reply_decision(decision: ReplyDecision) -> list[str]:

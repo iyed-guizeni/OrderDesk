@@ -194,7 +194,9 @@ def test_other_label_never_reaches_review() -> None:
         {"email": make_email(sender=KNOWN_EMAIL)},
         {"configurable": {"thread_id": "review-other"}},
     )
-    assert "__interrupt__" not in result
+    [paused] = result["__interrupt__"]
+    assert paused.value["kind"] == "reply"  # handed off: only the acknowledgement waits, never a review
+    assert result.get("draft_order") is None
 
 
 def _draft_for_direct_tests(lines: list[DraftLine], order_issues: list[OrderIssue] | None = None) -> DraftOrder:
@@ -284,8 +286,16 @@ def test_blocked_draft_cannot_be_approved_but_can_be_rejected() -> None:
 
 
 def test_every_problem_is_reported_at_once() -> None:
-    no_product = DraftLine(line_index=0, raw_text="mystery tap", quantity=1, unit=None, product=None,
-                           unit_price=None, line_total=None, issues=["no_product"])
+    no_product = DraftLine(
+        line_index=0,
+        raw_text="mystery tap",
+        quantity=1,
+        unit=None,
+        product=None,
+        unit_price=None,
+        line_total=None,
+        issues=["no_product"],
+    )
     draft = _draft_for_direct_tests(
         [no_product], [OrderIssue(kind="po_already_used", detail="PO 4471 is already on SO-2291")]
     )
@@ -298,11 +308,20 @@ def test_every_problem_is_reported_at_once() -> None:
 
 def test_a_discontinued_product_already_on_a_line_cannot_be_approved() -> None:
     old = Product(code="OLD", name="Old", family="Old", list_price=10, active=False)
-    line = DraftLine(line_index=0, raw_text="old tap", quantity=1, unit=None, product=old, unit_price=10,
-                     line_total=10, issues=["discontinued"])
+    line = DraftLine(
+        line_index=0,
+        raw_text="old tap",
+        quantity=1,
+        unit=None,
+        product=old,
+        unit_price=10,
+        line_total=10,
+        issues=["discontinued"],
+    )
 
-    approved, errors = apply_decision(_draft_for_direct_tests([line]),
-                                      ReviewDecision(action="approve", reviewer="manager"), CATALOGUE)
+    approved, errors = apply_decision(
+        _draft_for_direct_tests([line]), ReviewDecision(action="approve", reviewer="manager"), CATALOGUE
+    )
 
     assert approved is None
     assert "discontinued" in errors[0]
@@ -386,11 +405,13 @@ def test_correction_named_line_closes_alias_loop() -> None:
     paused = graph.invoke({"email": make_email(sender=KNOWN_EMAIL)}, config)
     assert paused["draft_order"].lines[0].product.code == "PF60380"
     resumed = graph.invoke(
-        Command(resume={
-            "action": "approve",
-            "reviewer": "manager-1",
-            "changes": [{"line_index": 0, "code": "PF60375"}],  # the reviewer corrects it
-        }),
+        Command(
+            resume={
+                "action": "approve",
+                "reviewer": "manager-1",
+                "changes": [{"line_index": 0, "code": "PF60375"}],  # the reviewer corrects it
+            }
+        ),
         config,
     )
 

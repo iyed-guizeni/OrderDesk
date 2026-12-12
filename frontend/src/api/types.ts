@@ -70,9 +70,17 @@ export type ReviewResult = {
 
 export type RejectReason = "duplicate" | "not_an_order" | "cannot_fulfil" | "other";
 
+export type Handoff = {
+  label: string;
+  team: "sales" | "after_sales" | "accounting" | "logistics" | "none";
+  priority: "normal" | "urgent";
+  summary: string | null;
+  written_by: "llm" | "code";
+};
+
 export type StoredReply = {
   email_id: number;
-  kind: string;
+  kind: "confirmation" | "rejection" | "quote" | "acknowledgement";
   language: "fr" | "en";
   subject: string;
   draft_body: string;
@@ -82,6 +90,7 @@ export type StoredReply = {
   decided_by: string | null;
   created_at: string;
   decided_at: string | null;
+  handoff: Handoff | null;
 };
 
 export type Quotation = {

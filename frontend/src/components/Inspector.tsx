@@ -2,6 +2,15 @@ import type { WorkflowEvent } from "../api/types";
 import { boxOf } from "../workflow/layout";
 import { KIND_TEXT, stepInfo } from "../workflow/steps";
 
+const NOTES: Record<string, string> = {
+  handoff:
+    "After-sales, amendments, cancellations, unclear and other emails go to a colleague: the model writes an internal " +
+    "note (team, priority, summary), and the client gets an acknowledgement a person sends.",
+  quote_request:
+    "A request for prices: the same extraction as an order. Prices come from the ERP, the priced reply waits for a " +
+    "person to send it, and nothing is written to the ERP.",
+};
+
 /** What one step received and produced in this run: its events, with their whitelisted facts. */
 export function Inspector({ box, events }: { box: string | null; events: WorkflowEvent[] }) {
   if (box === null) {
@@ -12,7 +21,7 @@ export function Inspector({ box, events }: { box: string | null; events: Workflo
       </div>
     );
   }
-  const info = box === "other_intents" ? { label: "Other intents", kind: "human" as const } : stepInfo(box);
+  const info = stepInfo(box);
   const mine = events
     .filter((event) => event.node !== null && boxOf(event.node) === box)
     .map(({ type, node, facts, ms, at }) => ({ type, node, ...(ms !== null ? { ms } : {}), at, facts }));
@@ -23,9 +32,7 @@ export function Inspector({ box, events }: { box: string | null; events: Workflo
         <span className="pill">{KIND_TEXT[info.kind].name}</span>
       </h3>
       <p>{KIND_TEXT[info.kind].desc}</p>
-      {box === "other_intents" && (
-        <p>Amendments, cancellations, quote requests, after-sales and unclear emails go to a person for now.</p>
-      )}
+      {NOTES[box] && <p>{NOTES[box]}</p>}
       {mine.length ? <pre>{JSON.stringify(mine, null, 2)}</pre> : <p>Not reached in this run.</p>}
     </div>
   );

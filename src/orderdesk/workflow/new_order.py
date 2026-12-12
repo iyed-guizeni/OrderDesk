@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable
+from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -14,13 +15,19 @@ from orderdesk.workflow.state import WorkflowState
 log = logging.getLogger(__name__)
 
 
-def make_extract_node(llm: ChatLike, profile: str, storage: Storage) -> Callable[[WorkflowState], dict]:
+def make_extract_node(
+    llm: ChatLike,
+    profile: str,
+    storage: Storage,
+    request: Literal["order", "quote"] = "order",
+) -> Callable[[WorkflowState], dict]:
+    """request="quote": the same extraction for a request for prices (only the task line of the prompt changes)."""
     system_prompt = build_system_prompt(profile)
 
     def extract_order(state: WorkflowState) -> dict:
         email = state.email
         readable, unreadable = read_attachments(email, storage)
-        user_prompt = build_user_prompt(email, readable, unreadable)
+        user_prompt = build_user_prompt(email, readable, unreadable, request)
         output = llm.invoke([SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)])
         if not isinstance(output, ExtractedOrder):
             raise ValueError(f"the LLM gave no valid ExtractedOrder (got {output!r})")

@@ -3,6 +3,7 @@
 import importlib
 from unittest.mock import patch
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from orderdesk.catalogue.memory import MemoryCatalogue
@@ -74,17 +75,51 @@ def test_new_order_goes_through_extract_then_resolve() -> None:
     assert result["resolved_order"].lines[0].product.code == "PF60375"
 
 
-def test_other_labels_skip_extract() -> None:
-    extract_llm = FakeLLM(ExtractedOrder())
+def pending_reply(graph, thread_id: str) -> dict:
+    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+    [task] = [task for task in snapshot.tasks if task.interrupts]
+    assert task.name == "reply_gate"
+    return task.interrupts[0].value["reply"]
+
+
+def test_a_quote_request_is_priced_and_waits_at_the_reply_gate_without_review() -> None:
+    line = ExtractedLine(
+        raw_text="PF60375 x 2", quantity=2, product=ProductInfo(kind="named", code_as_written="PF60375")
+    )
+    extract_llm = FakeLLM(ExtractedOrder(lines=[line]))
     graph = make_graph(classified_as("quote_request"), extract_llm)
 
-    result = graph.invoke(
-        {"email": make_email()},
-        {"configurable": {"thread_id": "graph-other-label"}},
-    )
+    graph.invoke({"email": make_email()}, {"configurable": {"thread_id": "graph-quote"}})
+
+    assert "Extract the products this client asks a price for" in extract_llm.calls[0][1].content
+    reply = pending_reply(graph, "graph-quote")
+    assert reply["kind"] == "quote"
+    assert "PF60375 Mitigeur lavabo" in reply["body"]
+    values = graph.get_state({"configurable": {"thread_id": "graph-quote"}}).values
+    assert values.get("review_decision") is None and values.get("erp_quotation_id") is None
+
+
+@pytest.mark.parametrize("label", ["after_sales", "amendment", "cancellation", "other"])
+def test_other_intents_are_handed_off_with_an_acknowledgement(label: str) -> None:
+    extract_llm = FakeLLM(None)  # fails if called
+    graph = make_graph(classified_as(label), extract_llm)
+
+    graph.invoke({"email": make_email()}, {"configurable": {"thread_id": f"graph-{label}"}})
 
     assert extract_llm.calls == []
-    assert "resolved_order" not in result
+    assert pending_reply(graph, f"graph-{label}")["kind"] == "acknowledgement"
+    handoff = graph.get_state({"configurable": {"thread_id": f"graph-{label}"}}).values["handoff"]
+    assert (handoff.label, handoff.written_by) == (label, "code")
+
+
+def test_an_uncertain_email_is_handed_off_as_triage() -> None:
+    uncertain = FakeLLM(EmailClassification(evidence="2 mitigeurs", label="quote_request", confidence="low"))
+    graph = make_graph(uncertain, FakeLLM(None))
+
+    graph.invoke({"email": make_email()}, {"configurable": {"thread_id": "graph-triage"}})
+
+    handoff = graph.get_state({"configurable": {"thread_id": "graph-triage"}}).values["handoff"]
+    assert (handoff.label, handoff.team) == ("triage", "sales")
 
 
 def test_ambiguous_lines_go_through_the_llm_choice() -> None:
@@ -113,6 +148,7 @@ def test_after_review_routes_approve_reject_notify_and_silent_reject() -> None:
 def make_email_state(**changes):
     values = {"email": make_email(), **changes}
     from orderdesk.workflow.state import WorkflowState
+
     return WorkflowState(**values)
 
 

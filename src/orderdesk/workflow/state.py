@@ -5,6 +5,7 @@ from orderdesk.domain.draft import DraftOrder
 from orderdesk.domain.email import EmailContext
 from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.grounding import GroundingIssue
+from orderdesk.domain.handoff import Handoff
 from orderdesk.domain.reply import ReplyDecision, ReplyDraft
 from orderdesk.domain.resolution import ResolvedOrder
 from orderdesk.domain.review import ReviewDecision
@@ -24,3 +25,4 @@ class WorkflowState(BaseModel):
     forgotten_aliases: int = 0
     reply_draft: ReplyDraft | None = None
     reply_decision: ReplyDecision | None = None
+    handoff: Handoff | None = None  # emails a colleague takes over (no order written)

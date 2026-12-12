@@ -23,9 +23,7 @@ function entryPoint(box: string): Point {
   return n ? { x: n.x - NODE.w / 2, y: n.y } : { x: 0, y: 0 };
 }
 
-function boxLabel(box: string) {
-  return box === "other_intents" ? { label: "Other intents", kind: "human" as const } : stepInfo(box);
-}
+const boxLabel = stepInfo;
 
 /** One state per box: the stub branches share the "other intents" box. */
 function boxStates(events: WorkflowEvent[]): Record<string, StepState> {
@@ -136,7 +134,7 @@ export function WorkflowGraph({ events, historySeq, inspected, onInspect }: Prop
           <g className="sub">
             <rect x={150} y={130} width={590} height={225} rx={14} />
             <text x={162} y={122}>
-              new order
+              order or quote
             </text>
           </g>
           {EDGES.map(([from, to]) => {

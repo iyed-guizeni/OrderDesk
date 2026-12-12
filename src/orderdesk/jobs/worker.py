@@ -10,12 +10,15 @@ import psycopg
 from langgraph.graph.state import CompiledStateGraph
 from langsmith import Client
 
-from orderdesk.db import events
+from orderdesk.db import client_replies, events
 from orderdesk.db.email_workflows import mark_finished, mark_waiting_review, set_trace_id, start
+from orderdesk.domain.handoff import Handoff
+from orderdesk.domain.reply import ReplyDraft
 from orderdesk.intake.repository import load_email_context
 from orderdesk.jobs.queue import DEFAULT_MAX_ATTEMPTS, PROCESS_EMAIL, Job, claim, mark_done, mark_failed, postpone
 from orderdesk.llm.client import DailyLimitReached
 from orderdesk.services.quotas import next_utc_midnight
+from orderdesk.services.review import as_model, pending_interrupt
 from orderdesk.tracing import workflow_trace
 from orderdesk.workflow.events import stream_graph
 from orderdesk.workflow.state import WorkflowState
@@ -37,6 +40,21 @@ def process_email(conn: psycopg.Connection, job: Job) -> None:
 
 
 HANDLERS: dict[str, Handler] = {PROCESS_EMAIL: process_email}
+
+
+def record_pause(conn: psycopg.Connection, graph: CompiledStateGraph, config: dict, job: Job, trace_id) -> None:
+    """Save which human gate the run waits at. An order waits for review; a quote or a hand-off goes straight to
+    the reply gate: its reply waits to be sent and the workflow itself is finished."""
+    snapshot = graph.get_state(config)
+    pending = pending_interrupt(snapshot)
+    if pending is not None and pending.get("kind") == "reply":
+        draft = ReplyDraft.model_validate(pending["reply"])
+        handoff = as_model(Handoff, snapshot.values.get("handoff"))
+        with conn.transaction():
+            client_replies.create_waiting(conn, job.tenant_id, job.email_id, draft, handoff)
+            mark_finished(conn, job.tenant_id, job.email_id)
+        return
+    mark_waiting_review(conn, job.tenant_id, job.email_id, trace_id)
 
 
 def make_process_email(graph: CompiledStateGraph, tracing_client: Client | None = None) -> Handler:
@@ -65,10 +83,10 @@ def make_tenant_process_email(
             "metadata": {"tenant_id": job.tenant_id, "email_id": job.email_id},
         }
         snapshot = graph.get_state(config)
-        if any(task.interrupts for task in snapshot.tasks):
+        if any(task.interrupts for task in snapshot.tasks):  # paused by an earlier attempt that then crashed
             trace_id = run.trace_id or uuid4()
             set_trace_id(conn, job.tenant_id, job.email_id, trace_id)
-            mark_waiting_review(conn, job.tenant_id, job.email_id, trace_id)
+            record_pause(conn, graph, config, job, trace_id)
             return
 
         run_id = uuid4()  # a new run, even on a retry: LangSmith run ids must be unique
@@ -83,7 +101,7 @@ def make_tenant_process_email(
             sink("failed", facts={"will_retry": job.attempts < DEFAULT_MAX_ATTEMPTS})
             raise
         if paused:
-            mark_waiting_review(conn, job.tenant_id, job.email_id, run_id)
+            record_pause(conn, graph, config, job, run_id)
         else:
             mark_finished(conn, job.tenant_id, job.email_id)
 
