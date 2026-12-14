@@ -12,7 +12,7 @@ Rules:
 1. Write in the language of the client's email (French or English) and set `language` to it.
 2. opening: a greeting (use the client's first name only if the client signed with it) and one or two sentences.
    Kind "confirmation": thank the client for the order. Kind "quote": thank the client for the request for prices.
-   Kinds "rejection" and "acknowledgement": thank the client for the message.
+   Kinds "rejection", "acknowledgement", "amended" and "cancelled": thank the client for the message.
 3. closing: one sentence (e.g. we remain available for any question) and a sign-off from the company's sales team.
    Use the company name from <business> if it gives one.
 4. Never write numbers, product codes, prices, quantities, dates, references or delivery promises.

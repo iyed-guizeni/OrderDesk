@@ -13,6 +13,9 @@ export const STEPS: Record<string, StepInfo> = {
   new_order: { label: "Extract lines", kind: "llm" },
   quote_request: { label: "Quote: extract", kind: "llm" },
   handoff: { label: "Hand-off note", kind: "llm" },
+  link: { label: "Find the order", kind: "code" },
+  link_agent: { label: "Linker agent", kind: "agent" },
+  read_changes: { label: "Read the change", kind: "llm" },
   resolve: { label: "Resolve lines", kind: "code" },
   choose: { label: "Pick a candidate", kind: "llm" },
   resolve_agent: { label: "Resolver agent", kind: "agent" },
@@ -55,7 +58,15 @@ const REPLY_KINDS: Record<string, string> = {
   rejection: "Refusal",
   quote: "Priced reply",
   acknowledgement: "Acknowledgement",
+  amended: "Change confirmation",
+  cancelled: "Cancellation confirmation",
 };
+
+const ORDER_STATES: Record<string, string> = { draft: "draft quotation", confirmed: "confirmed order", cancelled: "cancelled" };
+
+function orderText(order: unknown, state: unknown): string {
+  return `${String(order)} (${ORDER_STATES[String(state)] ?? String(state)})`;
+}
 
 const LABELS: Record<string, string> = {
   new_order: "new order",
@@ -85,8 +96,20 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
     case "handoff": {
       const urgent = f.priority === "urgent" ? ", urgent" : "";
       const by = f.written_by === "code" ? " (note written by code: the model was unavailable)" : "";
-      return `Handed to ${TEAMS[String(f.team)] ?? String(f.team)}${urgent}${by}`;
+      const about = f.order ? `, about ${orderText(f.order, f.order_state)}` : "";
+      return `Handed to ${TEAMS[String(f.team)] ?? String(f.team)}${urgent}${about}${by}`;
     }
+    case "link":
+      if (f.found) return `Order ${orderText(f.order, f.state)} found from a reference in the email`;
+      if (f.ask_agent) return "No single order reference: the Linker agent looks";
+      return "No order to change: a colleague takes over";
+    case "link_agent":
+      if (f.found) return `Linker agent found ${orderText(f.order, f.state)}, checked by code`;
+      return "Linker agent found no order it could prove: a colleague takes over";
+    case "read_changes":
+      if (f.change === "cancel") return `Cancellation proposed (total ${money(f.total)})`;
+      if (f.change === "amend") return `Change proposed: ${plural(f.lines, "line")}, new total ${money(f.total)}`;
+      return "No clear change to make: a colleague takes over";
     case "resolve":
     case "choose":
     case "resolve_agent": {
@@ -102,6 +125,8 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
       return `Rejected${who}`;
     }
     case "write_draft":
+      if (f.action === "amended") return `Draft quotation ${f.quotation} changed in the ERP`;
+      if (f.action === "cancelled") return `Draft quotation ${f.quotation} cancelled in the ERP`;
       return `Draft quotation ${f.quotation} written to the ERP`;
     case "learn":
       return `${plural(f.learned, "client wording")} remembered for next time`;

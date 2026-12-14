@@ -1,7 +1,7 @@
 // Where each workflow step sits in the drawing, and the edges between them (the real graph in workflow/graph.py).
 // A fixed layout in SVG units: the graph never changes shape, so no layout engine is needed.
 
-export const VIEW = { width: 1000, height: 500 }; // room above the top row for the envelope's card
+export const VIEW = { width: 1000, height: 640 }; // room above the top row for the envelope's card, below for a bubble
 export const NODE = { w: 118, h: 50 };
 
 export type GraphNode = { id: string; x: number; y: number };
@@ -20,6 +20,9 @@ export const NODES: GraphNode[] = [
   { id: "draft_reply", x: 794, y: 420 },
   { id: "reply_gate", x: 928, y: 420 },
   { id: "handoff", x: 218, y: 420 },
+  { id: "link", x: 72, y: 420 },
+  { id: "link_agent", x: 72, y: 540 },
+  { id: "read_changes", x: 510, y: 540 },
 ];
 
 /** Node names of the old stub branches (events of runs from before the hand-off existed): shown in its box. */
@@ -34,6 +37,14 @@ export const EDGES: [string, string][] = [
   ["classification", "new_order"],
   ["classification", "quote_request"],
   ["classification", "handoff"],
+  ["classification", "link"], // an amendment or a cancellation: find the order first
+  ["link", "link_agent"],
+  ["link", "read_changes"],
+  ["link", "handoff"],
+  ["link_agent", "read_changes"],
+  ["link_agent", "handoff"],
+  ["read_changes", "review"], // only a DRAFT quotation is changed, after approval
+  ["read_changes", "handoff"],
   ["new_order", "resolve"],
   ["quote_request", "resolve"],
   ["resolve", "validate"],
@@ -55,7 +66,7 @@ export const EDGES: [string, string][] = [
 export const edgeKey = (from: string, to: string) => `${from}>${to}`;
 
 /** Edges drawn top-to-bottom even though the boxes are also apart sideways (keeps the right column readable). */
-const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply"]);
+const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply", "link>read_changes"]);
 
 const byId = new Map(NODES.map((node) => [node.id, node]));
 

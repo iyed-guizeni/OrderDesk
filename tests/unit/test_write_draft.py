@@ -48,7 +48,7 @@ def test_node_writes_one_quotation_and_returns_id() -> None:
 
     update = make_write_draft_node(catalogue)(state)
 
-    assert update == {"erp_quotation_id": "DRAFT-0001"}
+    assert update == {"erp_quotation_id": "DRAFT-0001", "erp_action": "created"}
     assert len(catalogue.draft_quotations) == 1
 
 

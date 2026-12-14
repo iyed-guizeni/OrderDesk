@@ -3,9 +3,12 @@ from collections.abc import Iterable, Mapping
 import psycopg
 from pydantic import BaseModel, ConfigDict
 
+from orderdesk.catalogue.memory import DRAFT_PREFIX
 from orderdesk.catalogue.scoring import product_tokens
 from orderdesk.catalogue.text import code_key, tokens
+from orderdesk.db.demo_quotations import quotation_row_id
 from orderdesk.domain.catalogue import Candidate, Customer, PastOrder, PastOrderLine, Product
+from orderdesk.domain.orders import ClientOrder
 
 
 class SeedCounts(BaseModel):
@@ -205,6 +208,76 @@ class PostgresDemoErp:
             (self.tenant_id, customer_id, code_key(client_ref)),
         ).fetchone()
         return None if row is None else self._load_past_order(row)
+
+    def client_orders(self, customer_id: int, limit: int) -> list[ClientOrder]:
+        """Confirmed and cancelled orders (demo_orders) and OrderDesk's draft quotations (demo_quotations)."""
+        rows = self.conn.execute(
+            """
+            SELECT kind, ref, state, day, client_ref FROM (
+                SELECT 'order' AS kind, order_id AS ref, state, order_date AS day, client_ref,
+                       0 AS rank_in_day, 0::bigint AS row_id
+                FROM demo_orders
+                WHERE tenant_id = %(tenant)s AND customer_id = %(customer)s
+                UNION ALL
+                SELECT 'quotation', id::text, state, created_at::date, client_ref, 1, id
+                FROM demo_quotations
+                WHERE tenant_id = %(tenant)s AND customer_id = %(customer)s
+            ) AS orders
+            ORDER BY day DESC, rank_in_day DESC, row_id DESC, ref DESC
+            LIMIT %(limit)s
+            """,
+            {"tenant": self.tenant_id, "customer": customer_id, "limit": limit},
+        ).fetchall()
+        return [self._client_order(*row) for row in rows]
+
+    def get_client_order(self, customer_id: int, order_id: str) -> ClientOrder | None:
+        row_id = quotation_row_id(order_id)
+        if row_id is not None:
+            row = self.conn.execute(
+                """
+                SELECT 'quotation', id::text, state, created_at::date, client_ref FROM demo_quotations
+                WHERE tenant_id = %s AND customer_id = %s AND id = %s
+                """,
+                (self.tenant_id, customer_id, row_id),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                """
+                SELECT 'order', order_id, state, order_date, client_ref FROM demo_orders
+                WHERE tenant_id = %s AND customer_id = %s AND order_key = %s
+                """,
+                (self.tenant_id, customer_id, code_key(order_id)),
+            ).fetchone()
+        return None if row is None else self._client_order(*row)
+
+    def _client_order(self, kind: str, ref: str, state: str, day, client_ref: str | None) -> ClientOrder:
+        if kind == "order":
+            past = self._load_past_order((ref, day, client_ref))
+            return ClientOrder(
+                order_id=past.order_id,
+                state="confirmed" if state == "sale" else "cancelled",
+                date=day,
+                client_ref=client_ref,
+                lines=past.lines,
+            )
+        line_rows = self.conn.execute(
+            """
+            SELECT l.code, coalesce(p.name, l.code), p.finish, l.quantity
+            FROM demo_quotation_lines l
+            LEFT JOIN demo_products p
+                ON p.tenant_id = %s AND p.code_key = upper(regexp_replace(l.code, '[^[:alnum:]]', '', 'g'))
+            WHERE l.quotation_id = %s
+            ORDER BY l.position
+            """,
+            (self.tenant_id, int(ref)),
+        ).fetchall()
+        return ClientOrder(
+            order_id=f"{DRAFT_PREFIX}-{int(ref):04d}",
+            state="draft" if state == "draft" else "cancelled",
+            date=day,
+            client_ref=client_ref,
+            lines=[PastOrderLine(code=r[0], name=r[1], finish=r[2], quantity=float(r[3])) for r in line_rows],
+        )
 
     def search(self, text: str, limit: int) -> list[Candidate]:
         wanted = sorted(tokens(text))

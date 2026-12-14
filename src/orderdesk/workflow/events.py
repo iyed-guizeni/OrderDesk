@@ -84,11 +84,31 @@ def node_facts(node: str, update: dict) -> dict:
         if approved is not None:
             facts["total"] = _get(approved, "total")
         return facts
-    if node == "handoff":  # the summary stays out: it can quote the client
+    if node == "handoff":  # the summary and the order note stay out: they can quote the client
         note = update.get("handoff")
-        return {"team": _get(note, "team"), "priority": _get(note, "priority"), "written_by": _get(note, "written_by")}
+        facts = {"team": _get(note, "team"), "priority": _get(note, "priority"), "written_by": _get(note, "written_by")}
+        if _get(note, "order_id"):
+            facts.update(order=_get(note, "order_id"), order_state=_get(note, "order_state"))
+        return facts
+    if node in {"link", "link_agent"}:  # the order found (its id and state), never the evidence (client text)
+        linked = update.get("linked_order")
+        order = _get(linked, "order")
+        if order is None:
+            return {"found": False, "ask_agent": bool(update.get("link_needs_agent"))}
+        return {
+            "found": True,
+            "order": _get(order, "order_id"),
+            "state": _get(order, "state"),
+            "by": _get(linked, "found_by"),
+        }
+    if node == "read_changes":
+        kind = update.get("change_kind")
+        if kind is None:
+            return {"change": None}
+        draft = update.get("draft_order")  # three facts: the envelope's card has room for three under the stamp
+        return {"change": kind, "lines": len(_get(draft, "lines") or []), "total": _get(draft, "total")}
     if node == "write_draft":
-        return {"quotation": update.get("erp_quotation_id")}
+        return {"quotation": update.get("erp_quotation_id"), "action": update.get("erp_action")}
     if node == "learn":
         return {"learned": update.get("learned_aliases", 0), "forgotten": update.get("forgotten_aliases", 0)}
     if node == "draft_reply":

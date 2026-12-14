@@ -15,7 +15,7 @@ def test_all_migrations_are_applied_and_running_again_does_nothing(conn: psycopg
     assert apply_migrations(conn) == []
 
     versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions[:16] == [
+    assert versions[:17] == [
         "0001_init",
         "0002_jobs",
         "0003_jobs_fairness",
@@ -32,4 +32,5 @@ def test_all_migrations_are_applied_and_running_again_does_nothing(conn: psycopg
         "0014_usage_counters",
         "0015_row_level_security",
         "0016_replies_for_quotes_and_handoffs",
+        "0017_amend_and_cancel_drafts",
     ]

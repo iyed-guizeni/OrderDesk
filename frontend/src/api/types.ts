@@ -56,7 +56,24 @@ export type DraftOrder = {
   total: number;
 };
 
-export type Review = { email_id: number; draft: DraftOrder; errors: string[]; submitted_by: string | null };
+export type ClientOrder = {
+  order_id: string;
+  state: "draft" | "confirmed" | "cancelled";
+  date: string;
+  client_ref: string | null;
+  lines: { code: string; name: string; finish: string | null; quantity: number }[];
+};
+
+/** An amendment or a cancellation of an existing draft quotation (null for a new order). */
+export type OrderChange = { kind: "amend" | "cancel"; order: ClientOrder; found_by: "reference" | "agent"; evidence: string };
+
+export type Review = {
+  email_id: number;
+  draft: DraftOrder;
+  errors: string[];
+  submitted_by: string | null;
+  change?: OrderChange | null;
+};
 
 export type LineChange = { line_index: number; code?: string; quantity?: number; remove?: boolean };
 
@@ -76,11 +93,14 @@ export type Handoff = {
   priority: "normal" | "urgent";
   summary: string | null;
   written_by: "llm" | "code";
+  order_id?: string | null;
+  order_state?: "draft" | "confirmed" | "cancelled" | null;
+  order_note?: string | null;
 };
 
 export type StoredReply = {
   email_id: number;
-  kind: "confirmation" | "rejection" | "quote" | "acknowledgement";
+  kind: "confirmation" | "rejection" | "quote" | "acknowledgement" | "amended" | "cancelled";
   language: "fr" | "en";
   subject: string;
   draft_body: string;

@@ -101,13 +101,14 @@ def as_model(model: type[BaseModel], value):
     return model.model_validate(value) if isinstance(value, dict) else value
 
 
-def pending_draft(
+def pending_review(
     graph: CompiledStateGraph,
     conn: psycopg.Connection,
     tenant_id: int,
     email_id: int,
-) -> tuple[DraftOrder, list[str]] | None:
-    """Read the draft and latest validation errors from a waiting checkpoint."""
+) -> tuple[DraftOrder, list[str], dict | None] | None:
+    """Read the draft, the latest validation errors and, for an amendment or a cancellation, the change
+    (kind, order, found_by, evidence) from a waiting checkpoint."""
     run = email_workflows.get(conn, tenant_id, email_id)
     if run is None or run.status != "waiting_review":
         return None
@@ -120,7 +121,18 @@ def pending_draft(
     if draft_data is None:
         return None
     draft = DraftOrder.model_validate(draft_data)
-    return draft, list(payload.get("errors", []))
+    return draft, list(payload.get("errors", [])), payload.get("change")
+
+
+def pending_draft(
+    graph: CompiledStateGraph,
+    conn: psycopg.Connection,
+    tenant_id: int,
+    email_id: int,
+) -> tuple[DraftOrder, list[str]] | None:
+    """Read the draft and latest validation errors from a waiting checkpoint."""
+    pending = pending_review(graph, conn, tenant_id, email_id)
+    return None if pending is None else (pending[0], pending[1])
 
 
 def submit_review(
@@ -209,6 +221,7 @@ def submit_review(
                 "changes": len(applied.changes),
                 "reason": applied.reason,
                 "quotation": quotation_id,
+                "change": values.get("change_kind"),  # amend | cancel for a change to an existing draft
             },
         )
         enqueue(conn, tenant_id, email_id, kind=SEND_FEEDBACK)

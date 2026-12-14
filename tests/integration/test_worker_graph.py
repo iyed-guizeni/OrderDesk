@@ -180,7 +180,8 @@ def test_worker_pauses_new_order_with_trace_and_completes_job(
     try:
         run = get_workflow(conn, TEST_TENANT, email_id)
         job = conn.execute(
-            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s", (TEST_TENANT, email_id)
+            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = 'process_email'",
+            (TEST_TENANT, email_id),
         ).fetchone()
         assert run is not None
         assert run.status == "waiting_review"
@@ -268,7 +269,8 @@ def test_graph_failure_keeps_workflow_running_and_fails_job(
         run_until_empty(conn, "failing-worker", {**HANDLERS, PROCESS_EMAIL: make_process_email(graph)}, [TEST_TENANT])
         run = get_workflow(conn, TEST_TENANT, email_id)
         job = conn.execute(
-            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s", (TEST_TENANT, email_id)
+            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = 'process_email'",
+            (TEST_TENANT, email_id),
         ).fetchone()
         assert run is not None and run.status == "running"
         assert job == ("pending",)
@@ -306,7 +308,7 @@ def test_postgres_checkpoint_resumes_from_a_second_graph(
         assert updated is not None and updated.status == "approved"
         assert updated.erp_quotation_id is not None
         assert conn.execute(
-            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s",
+            "SELECT status FROM jobs WHERE tenant_id = %s AND email_id = %s AND kind = 'process_email'",
             (TEST_TENANT, email_id),
         ).fetchone() == ("done",)
     finally:

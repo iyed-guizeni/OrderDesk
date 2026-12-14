@@ -117,8 +117,9 @@ export function WorkflowGraph({ events, historySeq, inspected, onInspect }: Prop
   const elapsed = useElapsed(startedHere?.at, atState === "active");
   const lastFinished = [...events].reverse().find((e) => e.type === "node_finished");
   const facts = cardFacts(lastFinished);
-  const toolCall = atState === "active" && at === "resolve_agent" ? [...events].reverse().find((e) => e.type === "tool_call") : undefined;
-  const agentNode = NODES.find((n) => n.id === "resolve_agent");
+  const isAgent = at === "resolve_agent" || at === "link_agent";
+  const toolCall = atState === "active" && isAgent ? [...events].reverse().find((e) => e.type === "tool_call") : undefined;
+  const agentNode = NODES.find((n) => n.id === at);
 
   const pct = (p: Point) => ({ left: `${(p.x / VIEW.width) * 100}%`, top: `${(p.y / VIEW.height) * 100}%` });
 

@@ -4,8 +4,18 @@ import { KIND_TEXT, stepInfo } from "../workflow/steps";
 
 const NOTES: Record<string, string> = {
   handoff:
-    "After-sales, amendments, cancellations, unclear and other emails go to a colleague: the model writes an internal " +
-    "note (team, priority, summary), and the client gets an acknowledgement a person sends.",
+    "After-sales, unclear and other emails, and changes to a confirmed or unknown order, go to a colleague: the model " +
+    "writes an internal note (team, priority, summary, the order found), and the client gets an acknowledgement a " +
+    "person sends.",
+  link:
+    "Plain code looks for an order id or the client's PO number in the email, among this client's orders. " +
+    "One match: found. None or several: the Linker agent looks.",
+  link_agent:
+    "Read-only tools bound to this client (list orders, get one order, find orders with a product), at most 8 calls. " +
+    "Code checks its answer: the order must be this client's and cited in the evidence.",
+  read_changes:
+    "Only a draft quotation is changed. The model reads the change as line numbers and product words; code finds " +
+    "the products and the prices, and a person approves before the ERP is touched.",
   quote_request:
     "A request for prices: the same extraction as an order. Prices come from the ERP, the priced reply waits for a " +
     "person to send it, and nothing is written to the ERP.",

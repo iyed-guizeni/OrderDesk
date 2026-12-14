@@ -1,4 +1,5 @@
-"""The Resolver agent loop, for ONE line with that line's tools (they are bound to its customer).
+"""The bounded agent loop, shared by the Resolver agent (one order line) and the Linker agent (which order an
+amendment is about). The tools are bound to the email's customer by the caller.
 
     START -> agent -> tools_condition -> tools (ToolNode) -> answered? -> END
 
@@ -16,7 +17,7 @@
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
@@ -24,6 +25,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.prebuilt.tool_node import ToolInvocationError
+from pydantic import BaseModel
 
 from orderdesk.domain.resolution import AgentProposal
 from orderdesk.llm.client import ChatLike, ToolBindable
@@ -38,11 +40,12 @@ TOOL_FAILED = (
 FINAL_ANSWER = AgentProposal.__name__
 
 StopReason = Literal["answered", "no_proposal", "call_limit"]
+Answer = TypeVar("Answer", bound=BaseModel)
 
 
 @dataclass(frozen=True)
-class AgentRun:
-    proposal: AgentProposal | None  # NOT checked yet
+class AgentRun(Generic[Answer]):
+    proposal: Answer | None  # NOT checked yet
     stop_reason: StopReason  # answered | no_proposal: text without a tool call | call_limit: MAX_MODEL_CALLS reached
     messages: list[AnyMessage]  # the whole conversation, kept even when the limit is hit
 
@@ -92,12 +95,22 @@ def tool_error_reply(error: Exception) -> str:
     return TOOL_FAILED
 
 
-def _answered(messages: Sequence[AnyMessage]) -> AgentProposal | None:
-    """The proposal, if the last tool round accepted an AgentProposal call."""
+def answer_tool(schema: type[BaseModel], description: str) -> BaseTool:
+    """The final-answer tool for an agent: its arguments are the answer, validated by ToolNode."""
+
+    @tool(schema.__name__, args_schema=schema, response_format="content_and_artifact", description=description)
+    def submit(**fields: object) -> tuple[str, BaseModel]:
+        return "Answer received.", schema.model_validate(fields)
+
+    return submit
+
+
+def _answered(messages: Sequence[AnyMessage], answer_name: str = FINAL_ANSWER) -> BaseModel | None:
+    """The answer, if the last tool round accepted a call of the answer tool."""
     for message in reversed(messages):
         if not isinstance(message, ToolMessage):  # only look at the last tool round
             return None
-        if message.name == FINAL_ANSWER and message.status == "success":
+        if message.name == answer_name and message.status == "success":
             return message.artifact
     return None
 
@@ -106,20 +119,19 @@ def _budget_spent(messages: Sequence[AnyMessage]) -> bool:
     return sum(isinstance(m, AIMessage) for m in messages) >= MAX_MODEL_CALLS
 
 
-def answered_or_continue(state: MessagesState) -> str:
-    """After the tools: stop when an AgentProposal was accepted or the model calls are spent, else back to the model.
-    The tools of the last allowed call still run, so an answer given on that call is kept."""
-    messages = state["messages"]
-    return END if _answered(messages) or _budget_spent(messages) else "agent"
-
-
-def build_resolver_agent(llm: ChatLike, tools: Sequence[BaseTool]):
+def build_agent(llm: ChatLike, tools: Sequence[BaseTool], answer: BaseTool = submit_answer):
     def agent(state: MessagesState) -> dict:
         return {"messages": [llm.invoke(state["messages"])]}
 
+    def answered_or_continue(state: MessagesState) -> str:
+        """After the tools: stop when an answer was accepted or the model calls are spent, else back to the model.
+        The tools of the last allowed call still run, so an answer given on that call is kept."""
+        messages = state["messages"]
+        return END if _answered(messages, answer.name) or _budget_spent(messages) else "agent"
+
     builder = StateGraph(MessagesState)
     builder.add_node("agent", agent)
-    builder.add_node("tools", ToolNode([*tools, submit_answer], handle_tool_errors=tool_error_reply))
+    builder.add_node("tools", ToolNode([*tools, answer], handle_tool_errors=tool_error_reply))
     builder.add_edge(START, "agent")
     builder.add_conditional_edges("agent", tools_condition)  # tool calls -> "tools", none -> END
     builder.add_conditional_edges("tools", answered_or_continue, ["agent", END])
@@ -133,17 +145,35 @@ def run_resolver_agent(
     user_prompt: str,
     metadata: dict | None = None,
     on_tool_call: ToolCallListener | None = None,
-) -> AgentRun:
-    """Run the loop for one line. The proposal is NOT checked yet.
+) -> AgentRun[AgentProposal]:
+    """Run the Resolver loop for one line. The proposal is NOT checked yet.
     metadata: ids for tracing (tenant, email, line, reason). Never the sender address or customer name.
     on_tool_call: called after each tool call, as it happens (the demo's live bubbles)."""
-    graph = build_resolver_agent(llm.bind_tools([*tools, submit_answer]), tools)
-    start = {"messages": [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]}
     metadata = metadata or {}
+    tags = ["resolver_agent", f"reason:{metadata.get('reason', 'unknown')}"]
+    return run_agent(
+        llm, tools, submit_answer, system_prompt, user_prompt, "resolver_agent", tags, metadata, on_tool_call
+    )
+
+
+def run_agent(
+    llm: ToolBindable,
+    tools: Sequence[BaseTool],
+    answer: BaseTool,
+    system_prompt: str,
+    user_prompt: str,
+    run_name: str,
+    tags: list[str],
+    metadata: dict,
+    on_tool_call: ToolCallListener | None = None,
+) -> AgentRun:
+    """Run one bounded agent until it calls the answer tool, stops, or spends MAX_MODEL_CALLS."""
+    graph = build_agent(llm.bind_tools([*tools, answer]), tools, answer)
+    start = {"messages": [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]}
     config = {
         "recursion_limit": 2 * MAX_MODEL_CALLS + 2,  # safety net only: answered_or_continue stops first
-        "run_name": "resolver_agent",
-        "tags": ["resolver_agent", f"reason:{metadata.get('reason', 'unknown')}"],
+        "run_name": run_name,
+        "tags": tags,
         "metadata": metadata,
     }
     messages = start["messages"]
@@ -156,7 +186,7 @@ def run_resolver_agent(
             seen = len(messages)
     except GraphRecursionError:
         return AgentRun(None, "call_limit", messages)
-    proposal = _answered(messages)
+    proposal = _answered(messages, answer.name)
     if proposal:
         return AgentRun(proposal, "answered", messages)
     stopped_after_tools = isinstance(messages[-1], ToolMessage)  # the budget, not the model, ended the loop

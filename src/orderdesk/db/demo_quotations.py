@@ -3,7 +3,14 @@ import re
 import psycopg
 
 from orderdesk.catalogue.memory import DRAFT_PREFIX
+from orderdesk.catalogue.ports import NotADraft
 from orderdesk.domain.quotation import ORIGIN_PREFIX, QuotationLine, QuotationRequest
+
+
+def quotation_row_id(quotation_id: str) -> int | None:
+    """'DRAFT-0003' -> 3; anything else (a confirmed order id, a typo) -> None."""
+    match = re.fullmatch(rf"{DRAFT_PREFIX}-(\d+)", quotation_id.strip(), flags=re.IGNORECASE)
+    return int(match.group(1)) if match else None
 
 
 class PostgresDrafts:
@@ -44,6 +51,45 @@ class PostgresDrafts:
                     )
 
         return f"{DRAFT_PREFIX}-{int(row[0]):04d}"
+
+    def _lock_own(self, quotation_id: str, customer_id: int) -> tuple[int, str]:
+        """Lock this customer's quotation row (call inside a transaction): (row id, state), or NotADraft."""
+        row_id = quotation_row_id(quotation_id)
+        row = None
+        if row_id is not None:
+            row = self.conn.execute(
+                "SELECT state FROM demo_quotations WHERE tenant_id = %s AND id = %s AND customer_id = %s FOR UPDATE",
+                (self.tenant_id, row_id, customer_id),
+            ).fetchone()
+        if row_id is None or row is None:
+            raise NotADraft(f"{quotation_id} is not a draft quotation of customer {customer_id}")
+        return row_id, row[0]
+
+    def update_draft_quotation(self, quotation_id: str, customer_id: int, lines: list[QuotationLine]) -> None:
+        if not lines:
+            raise ValueError("an amended quotation needs at least one line")
+        with self.conn.transaction():
+            row_id, state = self._lock_own(quotation_id, customer_id)
+            if state != "draft":
+                raise NotADraft(f"{quotation_id} is {state}, not a draft")
+            self.conn.execute("DELETE FROM demo_quotation_lines WHERE quotation_id = %s", (row_id,))
+            for position, line in enumerate(lines):
+                self.conn.execute(
+                    """
+                    INSERT INTO demo_quotation_lines (quotation_id, position, code, quantity, unit_price)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (row_id, position, line.code, line.quantity, line.unit_price),
+                )
+            self.conn.execute("UPDATE demo_quotations SET updated_at = now() WHERE id = %s", (row_id,))
+
+    def cancel_draft_quotation(self, quotation_id: str, customer_id: int) -> None:
+        with self.conn.transaction():
+            row_id, state = self._lock_own(quotation_id, customer_id)
+            if state == "draft":
+                self.conn.execute(
+                    "UPDATE demo_quotations SET state = 'cancel', updated_at = now() WHERE id = %s", (row_id,)
+                )
 
     def get_quotation(self, quotation_id: str) -> tuple[QuotationRequest, str] | None:
         match = re.fullmatch(rf"{DRAFT_PREFIX}-(\d+)", quotation_id)

@@ -236,3 +236,23 @@ def test_tool_call_facts_are_whitelisted_and_short() -> None:
 
 def test_the_stream_writer_is_a_no_op_outside_a_graph_run() -> None:
     stream_writer()({"type": "tool_call"})  # must not raise
+
+
+def test_amendment_steps_show_the_order_and_the_change_never_the_evidence() -> None:
+    from orderdesk.domain.orders import ClientOrder, LinkedOrder
+    from orderdesk.workflow.events import node_facts
+
+    order = ClientOrder(order_id="DRAFT-0003", state="draft", date="2026-12-14", lines=[])
+    linked = LinkedOrder(order=order, found_by="agent", evidence="the client wrote: ma dernière commande")
+
+    assert node_facts("link_agent", {"linked_order": linked, "link_needs_agent": False}) == {
+        "found": True,
+        "order": "DRAFT-0003",
+        "state": "draft",
+        "by": "agent",
+    }
+    assert node_facts("link", {"link_needs_agent": True, "link_problem": "no reference"}) == {
+        "found": False,
+        "ask_agent": True,
+    }
+    assert node_facts("read_changes", {"link_problem": "the model found no change to make"}) == {"change": None}

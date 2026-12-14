@@ -10,6 +10,7 @@ from orderdesk.catalogue.ports import Catalogue, ErpWriter, SynonymStore
 from orderdesk.domain.classification import EmailClassification
 from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.handoff import HandoffNote
+from orderdesk.domain.orders import OrderChanges
 from orderdesk.domain.reply import ReplyText
 from orderdesk.domain.resolution import CandidateChoice
 from orderdesk.llm.client import ChatLike, LlmBudget, ToolBindable, make_fallback_chat, make_fallback_llm
@@ -35,6 +36,7 @@ class AppLlms:
     agent: ToolBindable
     reply: ChatLike
     handoff: ChatLike
+    changes: ChatLike
 
 
 def make_app_llms(llm_budget: LlmBudget | None = None) -> AppLlms:
@@ -45,6 +47,7 @@ def make_app_llms(llm_budget: LlmBudget | None = None) -> AppLlms:
         agent=make_fallback_chat(PROVIDER_CHAIN, llm_budget),
         reply=make_fallback_llm(PROVIDER_CHAIN, ReplyText, llm_budget),
         handoff=make_fallback_llm(PROVIDER_CHAIN, HandoffNote, llm_budget),
+        changes=make_fallback_llm(PROVIDER_CHAIN, OrderChanges, llm_budget),
     )
 
 
@@ -79,4 +82,5 @@ def build_app_graph(
         checkpointer=checkpointer,
         reply_llm=llms.reply,
         handoff_llm=llms.handoff,
+        changes_llm=llms.changes,
     )

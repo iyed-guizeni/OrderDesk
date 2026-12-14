@@ -14,7 +14,7 @@ from orderdesk.resolve.ladder import alias_words
 
 
 def draft_line(extracted: ExtractedLine, resolution: LineResolution, evidence: str | None = None) -> DraftLine:
-    return _draft_line_from_values(
+    return line_from_values(
         line_index=resolution.line_index,
         raw_text=extracted.raw_text,
         quantity=extracted.quantity,
@@ -24,7 +24,7 @@ def draft_line(extracted: ExtractedLine, resolution: LineResolution, evidence: s
     )
 
 
-def _draft_line_from_values(
+def line_from_values(
     line_index: int,
     raw_text: str,
     quantity: float | None,
@@ -137,7 +137,7 @@ def apply_decision(draft: DraftOrder, decision: ReviewDecision, erp: ErpPort) ->
                 quantity = change.quantity
 
         rebuilt.append(
-            _draft_line_from_values(
+            line_from_values(
                 line_index=old_line.line_index,
                 raw_text=old_line.raw_text,
                 quantity=quantity,

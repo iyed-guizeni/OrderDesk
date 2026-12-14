@@ -3,6 +3,18 @@
 One entry per prompt change made because of an eval result: what the eval showed, what changed, and what the
 next run showed. Newest first. Prompts: `src/orderdesk/prompts/`. Eval runs: LangSmith experiments `resolver-*`.
 
+## 2026-12-14 · Read changes (amendments) · no code in the new product's words
+
+- **Result (live demo run, not an eval set yet):** the `fr-amendment` sample ("passer les colonnes de douche
+  Velona en noir mat au lieu du chrome") came back as `replace_product` on the right line, but with
+  `product_text = "FV31010 Colonne de douche thermostatique Velona (noir mat)"`: the model copied the OLD code from
+  `<order>`. The search then scored FV31011 0.857 and the old FV31010 0.714 (gap below MIN_GAP), so code found no
+  product and the reviewer could not approve without typing a code.
+- **Change:** `READ_CHANGES_SYSTEM_PROMPT` rule 2 and the `product_text` description: the product name with the new
+  finish, without any code. Code fix as well (the real guard): `find_product(..., replaced=old product)` takes the
+  old code out of the words and the old product out of the candidates.
+- **Next run:** see the batch 16c live run. No eval set for this step yet: build one (amendment emails x orders).
+
 ## 2026-11-23 · Resolver agent · stop calling a tool that is down
 
 - **Eval result:** `fr-02` (`find_past_orders` always fails) ended with a correct NONE, but only after calling

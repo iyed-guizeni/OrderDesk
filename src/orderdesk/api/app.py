@@ -45,7 +45,7 @@ from orderdesk.profiles.packs import get_pack
 from orderdesk.profiles.personas import DEMO_PERSONAS
 from orderdesk.services.quotas import IpHasher, llm_budget_left, utc_day
 from orderdesk.services.reply import submit_reply
-from orderdesk.services.review import pending_draft, submit_review
+from orderdesk.services.review import pending_review, submit_review
 from orderdesk.services.sandbox import (
     SANDBOX_HOURS,
     ThreadDeleter,
@@ -302,18 +302,19 @@ def review(
 ) -> dict:
     opened = context.open_graph(conn, tenant.id)
     try:
-        pending = pending_draft(opened.graph, conn, tenant.id, email_id)
+        pending = pending_review(opened.graph, conn, tenant.id, email_id)
     finally:
         opened.close()
     if pending is None:
         raise HTTPException(status_code=404, detail=f"email {email_id} is not waiting for review")
-    draft, errors = pending
+    draft, errors, change = pending
     run = email_workflows.get(conn, tenant.id, email_id)
     return {
         "email_id": email_id,
         "draft": draft.model_dump(mode="json"),
         "errors": errors,
         "submitted_by": run.submitted_by if run is not None else None,
+        "change": change,  # amendment or cancellation of an existing draft: {kind, order, found_by, evidence}
     }
 
 

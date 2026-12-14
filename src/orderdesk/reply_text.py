@@ -130,7 +130,23 @@ def _total(total: float, language: Language) -> str:
     return f"Total: {format_number(total, 'en')} € excl. VAT"
 
 
-def _confirmation_middle(approved: DraftOrder | None, quotation_id: str | None, language: Language) -> list[str]:
+CHANGE_INTRO: dict[str, dict[str, str]] = {
+    "fr": {
+        "confirmation": "Nous avons préparé votre commande sous la référence {id}{po}. Récapitulatif :",
+        "amended": "Nous avons modifié votre commande {id}{po} comme demandé. Nouveau récapitulatif :",
+        "cancelled": "Nous avons annulé votre commande {id}{po} comme demandé.",
+    },
+    "en": {
+        "confirmation": "We have prepared your order under reference {id}{po}. Summary:",
+        "amended": "We have changed your order {id}{po} as requested. New summary:",
+        "cancelled": "We have cancelled your order {id}{po} as requested.",
+    },
+}
+
+
+def _confirmation_middle(
+    approved: DraftOrder | None, quotation_id: str | None, language: Language, kind: str = "confirmation"
+) -> list[str]:
     if approved is None or quotation_id is None:
         raise ValueError("confirmation reply needs an approved order and quotation id")
     for line in approved.lines:
@@ -143,10 +159,9 @@ def _confirmation_middle(approved: DraftOrder | None, quotation_id: str | None, 
             if language == "fr"
             else f" (your purchase order: {approved.po_number})"
         )
-    if language == "fr":
-        intro = f"Nous avons préparé votre commande sous la référence {quotation_id}{po}. Récapitulatif :"
-    else:
-        intro = f"We have prepared your order under reference {quotation_id}{po}. Summary:"
+    intro = CHANGE_INTRO[language][kind].format(id=quotation_id, po=po)
+    if kind == "cancelled":
+        return [intro]
     lines = [_product_line(line, _price_detail(line, language), language) for line in approved.lines]
     return [intro, *lines, _total(approved.total, language)]
 
@@ -191,8 +206,8 @@ def render_reply_body(
 ) -> str:
     """The LLM's opening and closing around facts written by code (codes, prices, references, reasons)."""
     language = text.language
-    if kind == "confirmation":
-        middle = _confirmation_middle(approved, quotation_id, language)
+    if kind in {"confirmation", "amended", "cancelled"}:
+        middle = _confirmation_middle(approved, quotation_id, language, kind)
     elif kind == "quote":
         middle = _quote_middle(quote, language)
     elif kind == "acknowledgement":

@@ -243,6 +243,7 @@ textarea { width: 100%; min-height: 220px; border: 1px solid var(--line); border
 .audit time { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
 .state { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid; }
 .state.q { color: var(--accent); }
+.state.x { color: var(--muted, #888); text-decoration: line-through; }
 .erp-list tr { cursor: pointer; }
 .erp-list tr.sel td { background: var(--sunk); }
 .erp h3 { font-size: 16px; }
@@ -293,5 +294,6 @@ textarea { width: 100%; min-height: 220px; border: 1px solid var(--line); border
 }
 
 /* batch 16: hand-off note in the reply gate */
+.change { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .handoff { border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .handoff .chip { margin-left: 6px; }

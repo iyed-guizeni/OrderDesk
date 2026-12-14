@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, api } from "../api/client";
-import type { DraftLine, LineChange, PersonaKey, Personas, RejectReason, Review, ReviewResult } from "../api/types";
+import type {
+  DraftLine,
+  LineChange,
+  OrderChange,
+  PersonaKey,
+  Personas,
+  RejectReason,
+  Review,
+  ReviewResult,
+} from "../api/types";
 import { money } from "../workflow/steps";
 import { AuditTrail } from "./AuditTrail";
 
@@ -70,6 +79,35 @@ export function editedTotal(lines: DraftLine[], edits: Record<number, Edit>): { 
   return { total: Math.round(total * 100) / 100, exact };
 }
 
+/** For an amendment or a cancellation: which order, how it was found, and its lines today. */
+function ChangeBox({ change }: { change: OrderChange }) {
+  const order = change.order;
+  return (
+    <div className="change">
+      <div className="eyebrow">
+        {change.kind === "cancel" ? "Cancel" : "Change"} draft quotation {order.order_id}
+        {order.client_ref && <> · client ref {order.client_ref}</>}
+      </div>
+      <div className="kv">
+        <span>Found by</span>
+        <span>
+          {change.found_by === "agent" ? "the Linker agent, checked by code" : "a reference in the email"}
+          <div className="ev">{change.evidence}</div>
+        </span>
+        <span>Today</span>
+        <span>
+          {order.lines.map((line, index) => (
+            <div key={`${line.code}-${index}`}>
+              {line.quantity} × {line.code} {line.name}
+              {line.finish && <> · {line.finish}</>}
+            </div>
+          ))}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function ReviewPanel({ emailId, persona, personas, version, onDecided }: Props) {
   const [review, setReview] = useState<Review | null>(null);
   const [edits, setEdits] = useState<Record<number, Edit>>({});
@@ -101,6 +139,9 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
 
   if (review === null) return <div className="empty">Loading the draft…</div>;
 
+  const change = review.change ?? null;
+  const cancelling = change?.kind === "cancel"; // approve or reject only: the lines are what gets cancelled
+
   const overLimit = acting?.approval_limit != null && after.total > acting.approval_limit;
   const fourEyes = after.total > personas.four_eyes_above;
   const ownSubmission = fourEyes && review.submitted_by === acting?.name && changes.length === 0;
@@ -116,7 +157,8 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
         setEdits({}); // the submitted draft now carries them
         setNotice(`Submitted by ${result.submitted_by}. Someone else must approve it now: switch persona to decide.`);
       } else if (result.outcome === "approved") {
-        setNotice(`Approved. Draft quotation ${result.erp_quotation_id} is in the ERP; the reply is being drafted.`);
+        const done = cancelling ? "cancelled in" : change ? "changed in" : "is in";
+        setNotice(`Approved. Draft quotation ${result.erp_quotation_id} ${done} the ERP; the reply is being drafted.`);
       }
       onDecided();
     } catch (caught) {
@@ -131,9 +173,17 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
     setEdits((current) => ({ ...current, [index]: { ...current[index], ...patch } }));
 
   const draft = review.draft;
+  const waitingText = cancelling
+    ? "Cancellation waiting for approval"
+    : change
+      ? "Change to an order waiting for approval"
+      : "Order stored, waiting for approval";
   return (
     <div className="review">
-      <div className="banner wait">Order stored, waiting for approval · email #{emailId}</div>
+      <div className="banner wait">
+        {waitingText} · email #{emailId}
+      </div>
+      {change && <ChangeBox change={change} />}
       {review.submitted_by && (
         <div className="banner info">
           Changes submitted by <b>{review.submitted_by}</b>: they wait for someone else's approval.
@@ -162,7 +212,7 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
         <table>
           <thead>
             <tr>
-              <th>Client wrote / product</th>
+              <th>{change ? "Line / product after the change" : "Client wrote / product"}</th>
               <th className="num">Qty</th>
               <th className="num">Total</th>
               <th aria-label="Remove" />
@@ -174,7 +224,7 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
               return (
                 <tr key={line.line_index} className={`${line.issues.length ? "flag" : ""} ${edit.remove ? "removed" : ""}`}>
                   <td>
-                    <span className="said">"{line.raw_text}"</span>
+                    <span className="said">{change ? `was: ${line.raw_text}` : `"${line.raw_text}"`}</span>
                     <br />
                     {line.product ? (
                       <>
@@ -208,7 +258,7 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
                       step="1"
                       aria-label={`Quantity for line ${line.line_index + 1}`}
                       value={edit.quantity ?? line.quantity ?? ""}
-                      disabled={edit.remove}
+                      disabled={edit.remove || cancelling}
                       onChange={(e) => setEdit(line.line_index, { quantity: e.target.value })}
                     />
                   </td>
@@ -216,6 +266,7 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
                   <td>
                     <button
                       className="btn ghost small"
+                      disabled={cancelling}
                       aria-pressed={Boolean(edit.remove)}
                       onClick={() => setEdit(line.line_index, { remove: !edit.remove })}
                     >
@@ -229,7 +280,10 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
         </table>
       </div>
       <div className="total">
-        <span>Total excl. VAT{changes.length > 0 && " after your changes"}</span>
+        <span>
+          {cancelling ? "Total of the quotation to cancel" : "Total excl. VAT"}
+          {changes.length > 0 && " after your changes"}
+        </span>
         <span>
           {money(after.total)}
           {!after.exact && " + lines priced on approval"}
@@ -269,7 +323,7 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
           onClick={() => decide(() => api.approve(emailId, persona, changes))}
           title={mustSubmit ? "The server will refuse it: try it to see the rule in action" : undefined}
         >
-          Approve as {acting?.name}
+          {cancelling ? "Approve the cancellation" : "Approve"} as {acting?.name}
         </button>
         <button
           className="btn"

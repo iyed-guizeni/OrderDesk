@@ -38,7 +38,7 @@ export function ErpView({ quotations }: { quotations: Quotation[] }) {
                 <td>{q.customer ?? "–"}</td>
                 <td>{q.client_ref ?? "–"}</td>
                 <td>
-                  <span className="state q">{q.state === "draft" ? "Quotation" : q.state}</span>
+                  <span className={`state ${q.state === "draft" ? "q" : "x"}`}>{q.state === "draft" ? "Quotation" : "Cancelled"}</span>
                 </td>
                 <td className="num">{money(q.total)}</td>
               </tr>

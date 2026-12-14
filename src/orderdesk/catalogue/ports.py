@@ -3,7 +3,12 @@
 from typing import Protocol
 
 from orderdesk.domain.catalogue import Candidate, Customer, PastOrder, Product
-from orderdesk.domain.quotation import AliasOutcome, QuotationRequest
+from orderdesk.domain.orders import ClientOrder
+from orderdesk.domain.quotation import AliasOutcome, QuotationLine, QuotationRequest
+
+
+class NotADraft(Exception):
+    """The order is not (or no longer) a draft quotation of this customer: OrderDesk never changes it."""
 
 
 class ErpPort(Protocol):
@@ -30,6 +35,18 @@ class ErpPort(Protocol):
         ...
 
 
+class OrderBook(Protocol):
+    """All of a customer's orders, drafts included: what amendments and cancellations are about."""
+
+    def client_orders(self, customer_id: int, limit: int) -> list[ClientOrder]:
+        """This customer's draft quotations, confirmed and cancelled orders, most recent first."""
+        ...
+
+    def get_client_order(self, customer_id: int, order_id: str) -> ClientOrder | None:
+        """One order of any state, only if it belongs to this customer (order id compared with code_key)."""
+        ...
+
+
 class ProductSearch(Protocol):
     def search(self, text: str, limit: int) -> list[Candidate]:
         """Best matches for the client's words, best first, scores between 0 and 1."""
@@ -50,6 +67,16 @@ class ErpWriter(Protocol):
         Idempotent: if a quotation with this origin already exists, return its id and create nothing."""
         ...
 
+    def update_draft_quotation(self, quotation_id: str, customer_id: int, lines: list[QuotationLine]) -> None:
+        """Replace the lines of this customer's DRAFT quotation. Raises NotADraft for any other order.
+        Idempotent: writing the same lines again changes nothing."""
+        ...
+
+    def cancel_draft_quotation(self, quotation_id: str, customer_id: int) -> None:
+        """Cancel this customer's DRAFT quotation. Raises NotADraft for a confirmed or unknown order.
+        Idempotent: an already cancelled quotation stays cancelled."""
+        ...
+
 
 class AliasWriter(Protocol):
     """Remembers a person's approval. Given to the learn node alone."""
@@ -63,8 +90,8 @@ class AliasWriter(Protocol):
         ...
 
 
-class Catalogue(ErpPort, ProductSearch, Protocol):
-    """What the graph reads from an ERP: products, customers, confirmed orders, and product search."""
+class Catalogue(ErpPort, OrderBook, ProductSearch, Protocol):
+    """What the graph reads from an ERP: products, customers, orders, and product search."""
 
 
 class SynonymStore(AliasStore, AliasWriter, Protocol):

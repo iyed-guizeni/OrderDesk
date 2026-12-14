@@ -3,10 +3,12 @@ import time
 from collections.abc import Callable
 from datetime import date
 
+from orderdesk.catalogue.ports import NotADraft
 from orderdesk.catalogue.scoring import rank_products
 from orderdesk.catalogue.text import code_key
 from orderdesk.domain.catalogue import Candidate, Customer, PastOrder, PastOrderLine, Product
-from orderdesk.domain.quotation import QuotationRequest
+from orderdesk.domain.orders import ClientOrder, OrderState
+from orderdesk.domain.quotation import QuotationLine, QuotationRequest
 from orderdesk.odoo.client import OdooClient
 
 LOGGER = logging.getLogger(__name__)
@@ -24,6 +26,8 @@ ODOO_UOM = {
     "liters": "liter",
 }
 SEED_ORIGIN_PREFIX = "OrderDesk seed"
+ODOO_STATES: dict[str, OrderState] = {"draft": "draft", "sent": "draft", "sale": "confirmed", "cancel": "cancelled"}
+DRAFT_STATES = ("draft", "sent")  # a quotation, sent to the client or not: OrderDesk may still change it
 
 
 def ilike_exact(value: str) -> str:
@@ -148,12 +152,13 @@ class OdooAdapter:
             return None
         return Customer(id=int(commercial[0]), name=str(commercial[1]))
 
-    def past_orders(self, customer_id: int, limit: int) -> list[PastOrder]:
+    def _read_orders(self, domain: list, limit: int) -> list[tuple[dict, list[PastOrderLine]]]:
+        """sale.order records matching domain, newest first, each with its product lines."""
         orders = self.client.call(
             "sale.order",
             "search_read",
-            domain=[["partner_id", "child_of", customer_id], ["state", "=", "sale"]],
-            fields=["id", "name", "date_order", "client_order_ref"],
+            domain=domain,
+            fields=["id", "name", "date_order", "client_order_ref", "state"],
             order="date_order desc, id desc",
             limit=limit,
         )
@@ -175,7 +180,7 @@ class OdooAdapter:
         if not line_product_ids <= self._id_cache.keys():
             self.refresh()  # once per call, even if several products are missing
 
-        result: list[PastOrder] = []
+        result: list[tuple[dict, list[PastOrderLine]]] = []
         for order in orders:
             order_id = int(order["id"])
             lines: list[PastOrderLine] = []
@@ -199,16 +204,84 @@ class OdooAdapter:
                         quantity=float(quantity) if quantity not in (False, None) else 0.0,
                     )
                 )
-            date_value = str(order.get("date_order") or "")[:10]
-            result.append(
-                PastOrder(
-                    order_id=str(order.get("name") or ""),
-                    date=date.fromisoformat(date_value),
-                    client_ref=order.get("client_order_ref") or None,
-                    lines=lines,
-                )
-            )
+            result.append((order, lines))
         return result
+
+    @staticmethod
+    def _order_date(order: dict) -> date:
+        return date.fromisoformat(str(order.get("date_order") or "")[:10])
+
+    def past_orders(self, customer_id: int, limit: int) -> list[PastOrder]:
+        domain = [["partner_id", "child_of", customer_id], ["state", "=", "sale"]]
+        return [
+            PastOrder(
+                order_id=str(order.get("name") or ""),
+                date=self._order_date(order),
+                client_ref=order.get("client_order_ref") or None,
+                lines=lines,
+            )
+            for order, lines in self._read_orders(domain, limit)
+        ]
+
+    def client_orders(self, customer_id: int, limit: int) -> list[ClientOrder]:
+        domain = [["partner_id", "child_of", customer_id], ["state", "in", list(ODOO_STATES)]]
+        return [
+            ClientOrder(
+                order_id=str(order.get("name") or ""),
+                state=ODOO_STATES[str(order.get("state"))],
+                date=self._order_date(order),
+                client_ref=order.get("client_order_ref") or None,
+                lines=lines,
+            )
+            for order, lines in self._read_orders(domain, limit)
+        ]
+
+    def get_client_order(self, customer_id: int, order_id: str) -> ClientOrder | None:
+        wanted = code_key(order_id)
+        return next((o for o in self.client_orders(customer_id, 200) if code_key(o.order_id) == wanted), None)
+
+    def _own_order(self, quotation_id: str, customer_id: int) -> tuple[int, str]:
+        """(Odoo id, state) of this customer's sale order with this name, or NotADraft."""
+        rows = self.client.call(
+            "sale.order",
+            "search_read",
+            domain=[["name", "=", quotation_id.strip()], ["partner_id", "child_of", customer_id]],
+            fields=["id", "state"],
+            limit=1,
+        )
+        if not rows:
+            raise NotADraft(f"{quotation_id} is not an order of customer {customer_id}")
+        return int(rows[0]["id"]), str(rows[0].get("state"))
+
+    def _line_values(self, line: QuotationLine) -> dict:
+        entry = self._catalogue().get(code_key(line.code))
+        if entry is None:
+            self.refresh()
+            entry = self._catalogue().get(code_key(line.code))
+        if entry is None or not entry[2]:
+            raise LookupError(f"product {line.code} not found in Odoo")
+        values: dict = {"product_id": entry[1], "product_uom_qty": line.quantity}
+        if line.unit_price is not None:
+            values["price_unit"] = line.unit_price
+        return values
+
+    def update_draft_quotation(self, quotation_id: str, customer_id: int, lines: list[QuotationLine]) -> None:
+        if not lines:
+            raise ValueError("an amended quotation needs at least one line")
+        odoo_id, state = self._own_order(quotation_id, customer_id)
+        if state not in DRAFT_STATES:
+            raise NotADraft(f"{quotation_id} is {state}, not a draft")
+        commands: list = [[5, 0, 0]]  # remove every line, then create the new ones
+        commands.extend([0, 0, self._line_values(line)] for line in lines)
+        self.client.call("sale.order", "write", ids=[odoo_id], vals={"order_line": commands})
+
+    def cancel_draft_quotation(self, quotation_id: str, customer_id: int) -> None:
+        odoo_id, state = self._own_order(quotation_id, customer_id)
+        if state == "cancel":
+            return
+        if state not in DRAFT_STATES:
+            raise NotADraft(f"{quotation_id} is {state}, not a draft")
+        self.client.call("sale.order", "action_cancel", ids=[odoo_id])
 
     def get_order(self, customer_id: int, order_id: str) -> PastOrder | None:
         wanted = code_key(order_id)
@@ -236,21 +309,7 @@ class OdooAdapter:
         if existing:
             return str(existing[0]["name"])
 
-        order_lines = []
-        for line in request.lines:
-            entry = self._catalogue().get(code_key(line.code))
-            if entry is None:
-                self.refresh()
-                entry = self._catalogue().get(code_key(line.code))
-            if entry is None:
-                raise LookupError(f"product {line.code} not found in Odoo")
-            product, odoo_id, sale_ok = entry
-            if not sale_ok:
-                raise LookupError(f"product {line.code} not found in Odoo")
-            values = {"product_id": odoo_id, "product_uom_qty": line.quantity}
-            if line.unit_price is not None:
-                values["price_unit"] = line.unit_price
-            order_lines.append([0, 0, values])
+        order_lines = [[0, 0, self._line_values(line)] for line in request.lines]
 
         created = self.client.call(
             "sale.order",

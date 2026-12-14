@@ -12,8 +12,10 @@ LOGGER = logging.getLogger(__name__)
 
 def make_learn_node(aliases: AliasWriter) -> Callable[[WorkflowState], dict]:
     def learn(state: WorkflowState) -> dict:
-        if state.approved_order is None or state.extracted_order is None:
-            raise ValueError("learn needs an approved order and extracted order")
+        if state.approved_order is None:
+            raise ValueError("learn needs an approved order")
+        if state.extracted_order is None:  # an amendment or a cancellation: no client wording to learn from
+            return {"learned_aliases": 0, "forgotten_aliases": 0}
 
         learned = 0
         forgotten = 0

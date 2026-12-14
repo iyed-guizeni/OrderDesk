@@ -4,13 +4,20 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from orderdesk.catalogue.ports import AliasStore, AliasWriter, ErpPort, ErpWriter, ProductSearch
+from orderdesk.catalogue.ports import AliasStore, AliasWriter, ErpPort, ErpWriter, OrderBook, ProductSearch
 from orderdesk.llm.client import ChatLike, ToolBindable
 from orderdesk.storage import Storage
 from orderdesk.workflow.choose import make_choose_node, needs_choice
 from orderdesk.workflow.classification import make_classify_node
 from orderdesk.workflow.handoff import make_handoff_node
 from orderdesk.workflow.learn import make_learn_node
+from orderdesk.workflow.link import (
+    after_link,
+    after_read_changes,
+    make_link_agent_node,
+    make_link_node,
+    make_read_changes_node,
+)
 from orderdesk.workflow.new_order import make_extract_node
 from orderdesk.workflow.reply import make_draft_reply_node, make_reply_gate_node
 from orderdesk.workflow.resolve import make_resolve_node
@@ -28,13 +35,13 @@ def after_resolve(state: WorkflowState) -> Literal["choose", "resolve_agent", "_
 
 
 # Where each route of the classification goes. Everything OrderDesk does not process itself goes to a colleague
-# through the hand-off (amendments and cancellations too, until the Linker agent exists).
+# through the hand-off. Amendments and cancellations first look for the order (link): only a draft is changed.
 ROUTES = {
     "new_order": "new_order",
     "quote_request": "quote_request",
     "triage": "handoff",
-    "amendment": "handoff",
-    "cancellation": "handoff",
+    "amendment": "link",
+    "cancellation": "link",
     "after_sales": "handoff",
     "other": "handoff",
 }
@@ -69,13 +76,20 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     reply_llm: ChatLike | None = None,
     handoff_llm: ChatLike | None = None,
+    changes_llm: ChatLike | None = None,
+    orders: OrderBook | None = None,
 ) -> CompiledStateGraph:
-    """The email workflow. Everything it needs is passed in: no API keys or files are touched at import."""
+    """The email workflow. Everything it needs is passed in: no API keys or files are touched at import.
+    orders: all of the client's orders, drafts included (default: erp, when it implements OrderBook)."""
+    book = orders if orders is not None else erp
     builder = StateGraph(WorkflowState)
     builder.add_node("classification", make_classify_node(classify_llm, profile))
     builder.add_node("new_order", make_extract_node(extract_llm, profile, storage))
     builder.add_node("quote_request", make_extract_node(extract_llm, profile, storage, request="quote"))
     builder.add_node("handoff", make_handoff_node(handoff_llm, profile))
+    builder.add_node("link", make_link_node(erp, book))
+    builder.add_node("link_agent", make_link_agent_node(agent_llm, profile, erp, book))
+    builder.add_node("read_changes", make_read_changes_node(changes_llm or extract_llm, profile, erp, search))
     builder.add_node("resolve", make_resolve_node(erp, search, aliases))
     builder.add_node("choose", make_choose_node(choose_llm, profile))
     builder.add_node("resolve_agent", make_resolve_agent_node(agent_llm, profile, erp, search))
@@ -91,6 +105,10 @@ def build_graph(
     builder.add_edge("new_order", "resolve")
     builder.add_edge("quote_request", "resolve")
     builder.add_edge("handoff", "draft_reply")
+    link_targets = {"link_agent": "link_agent", "read_changes": "read_changes", "handoff": "handoff"}
+    builder.add_conditional_edges("link", after_link, link_targets)
+    builder.add_conditional_edges("link_agent", after_link, link_targets)
+    builder.add_conditional_edges("read_changes", after_read_changes, {"review": "review", "handoff": "handoff"})
     builder.add_conditional_edges(
         "resolve",
         after_resolve,

@@ -1,6 +1,7 @@
 import psycopg
 import pytest
 
+from orderdesk.catalogue.ports import NotADraft
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_quotations import PostgresDrafts
 from orderdesk.domain.quotation import QuotationLine, QuotationRequest, orderdesk_origin
@@ -60,3 +61,29 @@ def test_other_tenant_is_rejected_and_hidden(conn: psycopg.Connection) -> None:
     with pytest.raises(ValueError):
         other_drafts.create_draft_quotation(_request(104))
     assert other_drafts.get_quotation(test_id) is None
+
+
+def test_a_draft_is_amended_then_cancelled_never_another_customers(conn: psycopg.Connection) -> None:
+    drafts = PostgresDrafts(conn, TEST_TENANT)
+    quotation_id = drafts.create_draft_quotation(_request(105))
+
+    drafts.update_draft_quotation(quotation_id, 51, [QuotationLine(code="TEST-3", quantity=7, unit_price=1.5)])
+    drafts.update_draft_quotation(quotation_id, 51, [QuotationLine(code="TEST-3", quantity=7, unit_price=1.5)])
+    request, state = drafts.get_quotation(quotation_id)
+    assert (state, [(line.code, line.quantity) for line in request.lines]) == ("draft", [("TEST-3", 7)])
+
+    with pytest.raises(NotADraft):
+        drafts.cancel_draft_quotation(quotation_id, 52)  # another customer
+    with pytest.raises(NotADraft):
+        PostgresDrafts(conn, OTHER_TEST_TENANT).cancel_draft_quotation(quotation_id, 51)  # another tenant
+
+    drafts.cancel_draft_quotation(quotation_id, 51)
+    drafts.cancel_draft_quotation(quotation_id, 51)  # idempotent
+    assert drafts.get_quotation(quotation_id)[1] == "cancel"
+    with pytest.raises(NotADraft):
+        drafts.update_draft_quotation(quotation_id, 51, [QuotationLine(code="TEST-3", quantity=1)])
+
+
+def test_a_confirmed_order_id_is_never_a_draft(conn: psycopg.Connection) -> None:
+    with pytest.raises(NotADraft):
+        PostgresDrafts(conn, TEST_TENANT).cancel_draft_quotation("SO-2291", 51)

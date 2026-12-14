@@ -9,7 +9,7 @@ from orderdesk.domain.handoff import Handoff
 from orderdesk.domain.persona import Role
 
 Language = Literal["fr", "en"]
-ReplyKind = Literal["confirmation", "rejection", "quote", "acknowledgement"]
+ReplyKind = Literal["confirmation", "rejection", "quote", "acknowledgement", "amended", "cancelled"]
 MAX_REPLY_CHARS = 5_000
 
 

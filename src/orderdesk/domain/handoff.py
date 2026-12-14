@@ -50,6 +50,10 @@ class Handoff(BaseModel):
     priority: Priority
     summary: str | None  # None when code wrote the note
     written_by: Literal["llm", "code"]
+    # amendments and cancellations OrderDesk does not apply itself: the order found (written by code), or why not
+    order_id: str | None = None
+    order_state: str | None = None  # draft | confirmed | cancelled
+    order_note: str | None = None  # e.g. "the email names no order reference"
 
 
 # When no model is available, the label alone decides the team.

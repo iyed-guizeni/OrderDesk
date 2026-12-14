@@ -8,7 +8,11 @@ const GATE_TEXT: Record<StoredReply["kind"], string> = {
   rejection: "Refusal drafted, waiting for you to send it",
   quote: "Priced reply drafted, waiting for you to send it",
   acknowledgement: "Handed to a colleague: the acknowledgement waits for you",
+  amended: "Change confirmation drafted, waiting for you to send it",
+  cancelled: "Cancellation confirmation drafted, waiting for you to send it",
 };
+
+const ORDER_STATES: Record<string, string> = { draft: "draft quotation", confirmed: "confirmed order", cancelled: "cancelled" };
 
 const TEAM_NAMES: Record<Handoff["team"], string> = {
   sales: "Sales",
@@ -31,6 +35,21 @@ function HandoffNote({ note }: { note: Handoff }) {
         </span>
         <span>Why here</span>
         <span>{note.label === "triage" ? "unclear or mixed request" : note.label.replace(/_/g, " ")}</span>
+        {note.order_id && (
+          <>
+            <span>Order</span>
+            <span>
+              {note.order_id} · {ORDER_STATES[note.order_state ?? ""] ?? note.order_state}
+              {note.order_state === "confirmed" && " (OrderDesk never changes a confirmed order)"}
+            </span>
+          </>
+        )}
+        {note.order_note && (
+          <>
+            <span>OrderDesk</span>
+            <span>{note.order_note}</span>
+          </>
+        )}
         <span>Summary</span>
         <span>{note.summary ?? "No summary: the model was unavailable, read the email."}</span>
       </div>

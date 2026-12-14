@@ -396,7 +396,7 @@ def test_review_and_reply_actions_add_their_events(api: Api) -> None:
         "by": "Léa",
         "role": "sales_assistant",
     }
-    assert finished["write_draft"] == {"quotation": quotation}
+    assert finished["write_draft"] == {"quotation": quotation, "action": "created"}
     assert (after_review[-1]["type"], after_review[-1]["node"]) == ("waiting", "reply_gate")
 
     client.post(f"/api/replies/{email_id}/send", json=LEA)

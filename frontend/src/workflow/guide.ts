@@ -13,10 +13,10 @@ export function guide(emails: EmailSummary[], acting: Persona | undefined): Guid
     if (acting?.role === "sales_assistant" && acting.approval_limit !== null) {
       return {
         step: 3,
-        hint: `An order waits for approval on the company desk. ${acting.name} approves up to ${money(acting.approval_limit)}: above that, submit it, then switch persona to approve.`,
+        hint: `An order or a change waits for approval on the company desk. ${acting.name} approves up to ${money(acting.approval_limit)}: above that, submit it, then switch persona to approve.`,
       };
     }
-    return { step: 3, hint: "An order waits for approval on the company desk. Check the lines, then approve or reject." };
+    return { step: 3, hint: "An order or a change waits for approval on the company desk. Check the lines, then approve or reject." };
   }
   if (emails.some((email) => email.reply_status === "waiting")) {
     return { step: 3, hint: "The reply to the client is drafted. Edit it if you like, then send it or discard it." };
@@ -37,7 +37,7 @@ export function guide(emails: EmailSummary[], acting: Persona | undefined): Guid
   if (newest.reply_status === "sent") {
     return {
       step: 1,
-      hint: "The reply is in the client inbox and the draft quotation in the ERP view. Try another email, or write your own.",
+      hint: "The reply is in the client inbox and the draft quotation in the ERP view. Try another email, or change that order: send the amendment or cancellation sample.",
     };
   }
   return { step: 1, hint: "Done. Send another email, or write your own to test the workflow on your wording." };

@@ -46,6 +46,33 @@ group("describe", () => {
     expect(describe(event("tool_call", "resolve_agent", facts))).toBe("find_past_orders(limit=3) → SO-2291: CAR-35 x4");
   });
 
+  test("finding the order names it and its state, or says who looks next", () => {
+    expect(describe(event("node_finished", "link", { found: true, order: "DRAFT-0003", state: "draft", by: "reference" }))).toBe(
+      "Order DRAFT-0003 (draft quotation) found from a reference in the email",
+    );
+    expect(describe(event("node_finished", "link", { found: false, ask_agent: true }))).toContain("Linker agent looks");
+    expect(describe(event("node_finished", "link_agent", { found: true, order: "SO-1042", state: "confirmed" }))).toBe(
+      "Linker agent found SO-1042 (confirmed order), checked by code",
+    );
+  });
+
+  test("a proposed change, a cancellation and the ERP write say what they do", () => {
+    expect(describe(event("node_finished", "read_changes", { change: "amend", lines: 2, total: 636 }))).toBe(
+      "Change proposed: 2 lines, new total €636.00",
+    );
+    expect(describe(event("node_finished", "read_changes", { change: "cancel", total: 10 }))).toContain("Cancellation");
+    expect(describe(event("node_finished", "write_draft", { quotation: "DRAFT-0003", action: "cancelled" }))).toBe(
+      "Draft quotation DRAFT-0003 cancelled in the ERP",
+    );
+  });
+
+  test("a hand-off about a confirmed order names it", () => {
+    const facts = { team: "sales", priority: "normal", written_by: "llm", order: "SO-1042", order_state: "confirmed" };
+    expect(describe(event("node_finished", "handoff", facts))).toBe(
+      "Handed to the sales team, about SO-1042 (confirmed order)",
+    );
+  });
+
   test("a failure says whether it will be retried", () => {
     expect(describe(event("failed", null, { will_retry: true }))).toContain("retried");
     expect(describe(event("failed", null, { will_retry: false }))).toContain("a person");

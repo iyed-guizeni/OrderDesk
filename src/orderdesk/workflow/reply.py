@@ -31,6 +31,10 @@ def reply_kind(state: WorkflowState) -> tuple[ReplyKind, str | None]:
     if state.approved_order is not None:
         if state.erp_quotation_id is None:
             raise ValueError("draft_reply needs a quotation id for confirmation")
+        if state.change_kind == "amend":
+            return "amended", None
+        if state.change_kind == "cancel":
+            return "cancelled", None
         return "confirmation", None
     if state.review_decision is not None and state.review_decision.notifies_client:
         return "rejection", state.review_decision.reason

@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 
+from orderdesk.catalogue.ports import NotADraft
 from orderdesk.config import load_odoo_settings
 from orderdesk.db.connection import connect
 from orderdesk.db.demo_erp import PostgresDemoErp, seed_catalogue
@@ -69,6 +70,18 @@ class PostgresContractBackend:
     def create_draft_quotation(self, request):
         return self.writer.create_draft_quotation(request)
 
+    def client_orders(self, customer_id, limit):
+        return self.erp.client_orders(customer_id, limit)
+
+    def get_client_order(self, customer_id, order_id):
+        return self.erp.get_client_order(customer_id, order_id)
+
+    def update_draft_quotation(self, quotation_id, customer_id, lines):
+        return self.writer.update_draft_quotation(quotation_id, customer_id, lines)
+
+    def cancel_draft_quotation(self, quotation_id, customer_id):
+        return self.writer.cancel_draft_quotation(quotation_id, customer_id)
+
 
 class OdooContractBackend:
     def __init__(self, adapter: OdooAdapter) -> None:
@@ -95,6 +108,18 @@ class OdooContractBackend:
 
     def create_draft_quotation(self, request):
         return self.writer.create_draft_quotation(request)
+
+    def client_orders(self, customer_id, limit):
+        return self.erp.client_orders(customer_id, limit)
+
+    def get_client_order(self, customer_id, order_id):
+        return self.erp.get_client_order(customer_id, order_id)
+
+    def update_draft_quotation(self, quotation_id, customer_id, lines):
+        return self.writer.update_draft_quotation(quotation_id, customer_id, lines)
+
+    def cancel_draft_quotation(self, quotation_id, customer_id):
+        return self.writer.cancel_draft_quotation(quotation_id, customer_id)
 
 
 def test_get_product_ignores_case_spaces_and_dashes(backend) -> None:
@@ -186,3 +211,30 @@ def test_draft_quotation_is_idempotent_and_never_a_confirmed_order(backend, requ
     second = backend.create_draft_quotation(request)
     assert first == second
     assert first not in {order.order_id for order in backend.past_orders(customer.id, 200)}
+
+
+def test_a_draft_is_listed_amended_and_cancelled_never_a_confirmed_order(backend) -> None:
+    customer = backend.find_customer("contact@bains-and-co.example")
+    request = QuotationRequest(
+        origin=f"OrderDesk {TEST_TENANT}-{uuid4()}",
+        customer_id=customer.id,
+        client_ref="CONTRACT-AMEND",
+        lines=[QuotationLine(code="PF60375", quantity=1, unit_price=175.0)],
+    )
+    quotation_id = backend.create_draft_quotation(request)
+
+    listed = backend.client_orders(customer.id, 50)
+    assert (listed[0].order_id, listed[0].state) == (quotation_id, "draft")
+    confirmed = next(order for order in listed if order.client_ref == "BC-2187")  # seeded SO-2291
+    assert confirmed.state == "confirmed"
+
+    backend.update_draft_quotation(quotation_id, customer.id, [QuotationLine(code="PF60376", quantity=3)])
+    amended = backend.get_client_order(customer.id, quotation_id)
+    assert [(line.code, line.quantity) for line in amended.lines] == [("PF60376", 3)]
+
+    with pytest.raises(NotADraft):
+        backend.cancel_draft_quotation(confirmed.order_id, customer.id)
+    backend.cancel_draft_quotation(quotation_id, customer.id)
+    assert backend.get_client_order(customer.id, quotation_id).state == "cancelled"
+    with pytest.raises(NotADraft):
+        backend.update_draft_quotation(quotation_id, customer.id, [QuotationLine(code="PF60376", quantity=1)])

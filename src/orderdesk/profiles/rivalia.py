@@ -244,4 +244,34 @@ RIVALIA_SAMPLES = [
             "Bathhouse Supply\n"
         ),
     ),
+    # Changes to an order: send "fr-order" or "en-order" first and approve it, so a draft quotation exists.
+    SampleEmail(
+        key="fr-amendment",
+        language="fr",
+        sender_name="Julien Martin",
+        sender="achats@plomberie-durand.example",
+        subject="Modification de notre commande",
+        body=(
+            "Bonjour,\n\n"
+            "Sur notre dernière commande, pouvez-vous passer les colonnes de douche Velona en noir mat "
+            "au lieu du chrome, et mettre 4 mitigeurs au lieu de 3 ?\n\n"
+            "Merci,\n"
+            "Julien Martin\n"
+            "Plomberie Durand\n"
+        ),
+    ),
+    SampleEmail(
+        key="en-cancellation",
+        language="en",
+        sender_name="Emma Clarke",
+        sender="orders@bathhouse-supply.example",
+        subject="Cancellation - PO 5581",
+        body=(
+            "Hi,\n\n"
+            "The project has been postponed: please cancel our order PO 5581.\n\n"
+            "Sorry for the trouble,\n"
+            "Emma Clarke\n"
+            "Bathhouse Supply\n"
+        ),
+    ),
 ]

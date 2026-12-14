@@ -3,6 +3,8 @@ import pytest
 
 from orderdesk.catalogue.memory import MemoryCatalogue
 from orderdesk.db.demo_erp import PostgresDemoErp, seed_catalogue
+from orderdesk.db.demo_quotations import PostgresDrafts
+from orderdesk.domain.quotation import QuotationLine, QuotationRequest, orderdesk_origin
 from orderdesk.profiles.demo_catalogue import DEMO_CUSTOMERS, DEMO_PAST_ORDERS, DEMO_PRODUCTS
 from tests.integration.helpers import OTHER_TEST_TENANT, TEST_TENANT
 
@@ -45,3 +47,34 @@ def test_search_scores_equal_memory_for_many_queries(conn: psycopg.Connection) -
         pg = [(item.product.code, item.score) for item in postgres.search(query, 5)]
         mem = [(item.product.code, item.score) for item in memory.search(query, 5)]
         assert pg == mem
+
+
+def test_client_orders_list_drafts_and_confirmed_orders_like_memory(conn: psycopg.Connection) -> None:
+    seed_catalogue(conn, TEST_TENANT, DEMO_PRODUCTS, DEMO_CUSTOMERS, DEMO_PAST_ORDERS)
+    postgres = PostgresDemoErp(conn, TEST_TENANT)
+    memory = MemoryCatalogue(DEMO_PRODUCTS, DEMO_CUSTOMERS, past_orders=DEMO_PAST_ORDERS)
+    request = QuotationRequest(
+        origin=orderdesk_origin(TEST_TENANT, 301),
+        customer_id=2,
+        client_ref="BC-3000",
+        lines=[QuotationLine(code="PF60376", quantity=2, unit_price=175.0)],
+    )
+    drafts = PostgresDrafts(conn, TEST_TENANT)
+    quotation_id = drafts.create_draft_quotation(request)
+    memory.create_draft_quotation(request)
+
+    def shape(orders):  # dates aside: a draft is dated by the database clock in one, the local one in the other
+        return [
+            (o.state, o.client_ref, [(line.code, line.name, line.finish, line.quantity) for line in o.lines])
+            for o in orders
+        ]
+
+    from_postgres = postgres.client_orders(2, 10)
+    assert shape(from_postgres) == shape(memory.client_orders(2, 10))
+    assert [o.order_id for o in from_postgres] == [quotation_id, "SO-2291", "SO-2204"]
+    assert postgres.get_client_order(2, quotation_id).lines[0].finish == "noir brossé"
+    assert postgres.get_client_order(1, quotation_id) is None  # another customer's draft
+    assert postgres.get_client_order(2, "so 2291").state == "confirmed"
+
+    drafts.cancel_draft_quotation(quotation_id, 2)
+    assert postgres.get_client_order(2, quotation_id).state == "cancelled"
