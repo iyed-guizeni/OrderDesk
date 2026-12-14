@@ -14,7 +14,8 @@ def make_learn_node(aliases: AliasWriter) -> Callable[[WorkflowState], dict]:
     def learn(state: WorkflowState) -> dict:
         if state.approved_order is None:
             raise ValueError("learn needs an approved order")
-        if state.extracted_order is None:  # an amendment or a cancellation: no client wording to learn from
+        if state.extracted_order is None or state.change_kind is not None:
+            # an amendment or a cancellation: its lines are the order's and the model's words, not the client's
             return {"learned_aliases": 0, "forgotten_aliases": 0}
 
         learned = 0

@@ -105,8 +105,10 @@ def node_facts(node: str, update: dict) -> dict:
         kind = update.get("change_kind")
         if kind is None:
             return {"change": None}
-        draft = update.get("draft_order")  # three facts: the envelope's card has room for three under the stamp
-        return {"change": kind, "lines": len(_get(draft, "lines") or []), "total": _get(draft, "total")}
+        if kind == "cancel":
+            draft = update.get("draft_order")
+            return {"change": kind, "lines": len(_get(draft, "lines") or []), "total": _get(draft, "total")}
+        return {"change": kind, "lines": len(_get(update.get("extracted_order"), "lines") or [])}
     if node == "write_draft":
         return {"quotation": update.get("erp_quotation_id"), "action": update.get("erp_action")}
     if node == "learn":

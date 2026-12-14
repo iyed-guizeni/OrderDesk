@@ -2,7 +2,9 @@
 
     link (code: a reference in the email)  --one order-->  after_link
          \\--none or several, the client has orders-->  link_agent (Linker agent, checked by code) --> after_link
-    after_link: a DRAFT -> read_changes -> review; a confirmed, cancelled or unknown order -> hand-off (no write)
+    after_link: a DRAFT -> read_changes; a confirmed, cancelled or unknown order -> hand-off (no write)
+    read_changes: a cancellation -> review; an amendment -> resolve (the same ladder as a new order) -> validate
+    -> review; nothing clear -> hand-off
 
 OrderDesk only changes its own draft quotations, and only after a person approves. A confirmed order is never
 changed: a colleague gets a note naming it.
@@ -18,11 +20,12 @@ from orderdesk.agents.linker_tools import make_linker_tools
 from orderdesk.agents.resolver_agent import MAX_MODEL_CALLS, ToolCallReport, answer_tool, run_agent
 from orderdesk.catalogue.ports import ErpPort, OrderBook, ProductSearch
 from orderdesk.catalogue.text import code_key
-from orderdesk.checks.changes import apply_changes
+from orderdesk.checks.changes import current_draft, read_changes
 from orderdesk.checks.link import check_link_proposal, orders_named_in, reference_keys
 from orderdesk.domain.orders import LinkedOrder, LinkProposal, OrderChanges
 from orderdesk.llm.client import AllProvidersFailed, ChatLike, ToolBindable
-from orderdesk.prompts import linker_agent, read_changes
+from orderdesk.prompts import linker_agent
+from orderdesk.prompts import read_changes as read_changes_prompt
 from orderdesk.workflow.events import TOOL_CALL, stream_writer
 from orderdesk.workflow.state import WorkflowState
 
@@ -45,8 +48,10 @@ def after_link(state: WorkflowState) -> Literal["link_agent", "read_changes", "h
     return "read_changes" if linked.order.state == "draft" else "handoff"
 
 
-def after_read_changes(state: WorkflowState) -> Literal["review", "handoff"]:
-    return "review" if state.change_kind is not None and state.draft_order is not None else "handoff"
+def after_read_changes(state: WorkflowState) -> Literal["review", "resolve", "handoff"]:
+    if state.change_kind == "cancel":
+        return "review"
+    return "resolve" if state.change_kind == "amend" else "handoff"
 
 
 def make_link_node(erp: ErpPort, book: OrderBook) -> Callable[[WorkflowState], dict]:
@@ -132,7 +137,7 @@ def make_link_agent_node(llm: ToolBindable, profile: str, erp: ErpPort, book: Or
 def make_read_changes_node(
     llm: ChatLike, profile: str, erp: ErpPort, search: ProductSearch
 ) -> Callable[[WorkflowState], dict]:
-    system_prompt = read_changes.build_system_prompt(profile)
+    system_prompt = read_changes_prompt.build_system_prompt(profile)
 
     def read_changes_node(state: WorkflowState) -> dict:
         linked = state.linked_order
@@ -141,13 +146,15 @@ def make_read_changes_node(
         customer = erp.find_customer(state.email.sender)
         if customer is None:
             raise ValueError("read_changes needs a known client")
-        user_prompt = read_changes.build_user_prompt(state.email, state.classification.label, linked.order)
+        user_prompt = read_changes_prompt.build_user_prompt(state.email, state.classification.label, linked.order)
         output = llm.invoke([SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)])
         if not isinstance(output, OrderChanges):
             raise ValueError(f"the LLM gave no valid OrderChanges (got {output!r})")
-        draft, kind, problem = apply_changes(linked.order, output, customer.id, erp, search)
-        if draft is None:
-            return {"link_problem": problem}
-        return {"draft_order": draft, "change_kind": kind}
+        result = read_changes(linked.order, output, erp, search)
+        if result.kind == "cancel":
+            return {"draft_order": current_draft(linked.order, customer.id, erp), "change_kind": "cancel"}
+        if result.kind == "amend":
+            return {"extracted_order": result.lines, "change_marks": result.marks, "change_kind": "amend"}
+        return {"link_problem": result.problem}
 
     return read_changes_node

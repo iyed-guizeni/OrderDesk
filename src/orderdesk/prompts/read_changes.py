@@ -19,6 +19,8 @@ Rules:
    without any code (the codes of <order> are the old products).
 3. set_quantity only when the client gives the new quantity. "2 more" on a line of 3 is 5.
 4. A product that is not in <order> yet is add_line, with its quantity and the product words the client wrote.
+   If the client names it only by an earlier order ("comme d'habitude", "the same as last time"), copy those words
+   into reference_text, with the product words if any.
 5. cancel_whole_order only if the client cancels the whole order; then leave changes empty.
    Cancelling some lines is remove_line for each of them.
 6. Never guess: when the client does not say what to change, return no change.

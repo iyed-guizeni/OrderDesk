@@ -136,16 +136,15 @@ def apply_decision(draft: DraftOrder, decision: ReviewDecision, erp: ErpPort) ->
             if change.quantity is not None:
                 quantity = change.quantity
 
-        rebuilt.append(
-            line_from_values(
-                line_index=old_line.line_index,
-                raw_text=old_line.raw_text,
-                quantity=quantity,
-                unit=old_line.unit,
-                product=product,
-                evidence=evidence,
-            )
+        line = line_from_values(
+            line_index=old_line.line_index,
+            raw_text=old_line.raw_text,
+            quantity=quantity,
+            unit=old_line.unit,
+            product=product,
+            evidence=evidence,
         )
+        rebuilt.append(line.model_copy(update={"change": old_line.change}))
 
     if not rebuilt:
         return None, ["the draft has no lines left"]

@@ -55,6 +55,20 @@ QUOTE_TEXT: dict[str, dict[str, str]] = {
         "terms": "Prices excl. VAT, valid on the date of this message and subject to availability when you order.",
     },
 }
+CHANGE_REFUSED: dict[str, dict[str, str]] = {
+    "fr": {
+        "amend": "Nous ne pouvons pas appliquer la modification demandée : votre commande {id} reste inchangée. "
+        "Nous revenons vers vous rapidement.",
+        "cancel": "Nous ne pouvons pas annuler votre commande {id} en l'état : elle reste enregistrée. "
+        "Nous revenons vers vous rapidement.",
+    },
+    "en": {
+        "amend": "We cannot apply the requested change: your order {id} stays as it was. "
+        "We will get back to you shortly.",
+        "cancel": "We cannot cancel your order {id} as it stands: it remains in place. "
+        "We will get back to you shortly.",
+    },
+}
 MAX_QUOTED_WORDING_CHARS = 120
 MAX_OPENING_CHARS = 600
 MAX_CLOSING_CHARS = 300
@@ -203,6 +217,7 @@ def render_reply_body(
     *,
     quote: DraftOrder | None = None,
     team: str | None = None,
+    change: str | None = None,
 ) -> str:
     """The LLM's opening and closing around facts written by code (codes, prices, references, reasons)."""
     language = text.language
@@ -210,6 +225,10 @@ def render_reply_body(
         middle = _confirmation_middle(approved, quotation_id, language, kind)
     elif kind == "quote":
         middle = _quote_middle(quote, language)
+    elif kind == "change_refused":
+        if change is None or quotation_id is None:
+            raise ValueError("a refused change needs the change kind and the order id")
+        middle = [CHANGE_REFUSED[language][change].format(id=quotation_id)]
     elif kind == "acknowledgement":
         if team is None:
             raise ValueError("an acknowledgement needs the team that takes over")

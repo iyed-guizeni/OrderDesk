@@ -10,6 +10,7 @@ const GATE_TEXT: Record<StoredReply["kind"], string> = {
   acknowledgement: "Handed to a colleague: the acknowledgement waits for you",
   amended: "Change confirmation drafted, waiting for you to send it",
   cancelled: "Cancellation confirmation drafted, waiting for you to send it",
+  change_refused: "Change refused: the reply (the order stays as it was) waits for you",
 };
 
 const ORDER_STATES: Record<string, string> = { draft: "draft quotation", confirmed: "confirmed order", cancelled: "cancelled" };

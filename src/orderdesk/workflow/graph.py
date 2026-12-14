@@ -108,7 +108,9 @@ def build_graph(
     link_targets = {"link_agent": "link_agent", "read_changes": "read_changes", "handoff": "handoff"}
     builder.add_conditional_edges("link", after_link, link_targets)
     builder.add_conditional_edges("link_agent", after_link, link_targets)
-    builder.add_conditional_edges("read_changes", after_read_changes, {"review": "review", "handoff": "handoff"})
+    builder.add_conditional_edges(
+        "read_changes", after_read_changes, {"review": "review", "resolve": "resolve", "handoff": "handoff"}
+    )
     builder.add_conditional_edges(
         "resolve",
         after_resolve,

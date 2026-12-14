@@ -46,6 +46,7 @@ export type DraftLine = {
   line_total: number | null;
   issues: LineIssue[];
   evidence: string | null;
+  change?: "kept" | "changed" | "added" | null; // an amendment: what happened to this line
 };
 
 export type DraftOrder = {
@@ -100,7 +101,7 @@ export type Handoff = {
 
 export type StoredReply = {
   email_id: number;
-  kind: "confirmation" | "rejection" | "quote" | "acknowledgement" | "amended" | "cancelled";
+  kind: "confirmation" | "rejection" | "quote" | "acknowledgement" | "amended" | "cancelled" | "change_refused";
   language: "fr" | "en";
   subject: string;
   draft_body: string;

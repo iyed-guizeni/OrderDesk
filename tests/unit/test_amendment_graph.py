@@ -198,3 +198,113 @@ def test_the_customer_on_the_draft_is_the_sender() -> None:
     graph, config, _, _ = run("amendment", "Pour DUR-1203, les colonnes en noir mat.", FakeLLM(NEW_FINISH))
 
     assert interrupt_value(graph, config)["draft"]["customer_id"] == DURAND.id
+
+
+SAME_AS_USUAL = OrderChanges(
+    evidence="ajoutez 10 cartouches comme d'habitude",
+    cancel_whole_order=False,
+    changes=[
+        LineChangeRequest(
+            evidence="10 cartouches comme d'habitude",
+            action="add_line",
+            quantity=10,
+            product_text="cartouches",
+            reference_text="comme d'habitude",
+        )
+    ],
+)
+
+
+def test_an_added_line_as_usual_is_found_by_the_resolver_agent_in_past_orders() -> None:
+    agent = FakeAgentLLM(
+        call("find_past_orders", limit=3),
+        call(
+            "AgentProposal",
+            evidence="SO-1042 | 2026-10-15 | PR-C35 | Cartouche céramique 35 mm | qty 10",
+            source="past_order",
+            source_order_id="SO-1042",
+            code="PR-C35",
+        ),
+    )
+    graph, config, _, result = run(
+        "amendment", "Pour DUR-1203, ajoutez 10 cartouches comme d'habitude.", FakeLLM(SAME_AS_USUAL), agent
+    )
+
+    assert "find_past_orders" in agent.bound  # the same Resolver agent as for new orders
+    review = interrupt_value(graph, config)
+    added = review["draft"]["lines"][-1]
+    assert (added["product"]["code"], added["quantity"], added["change"]) == ("PR-C35", 10, "added")
+    assert [line["change"] for line in review["draft"]["lines"]] == ["kept", "kept", "added"]
+    assert result["resolved_order"].lines[-1].method == "agent"
+
+
+def test_an_unclear_new_product_goes_to_the_choose_step_like_a_new_order() -> None:
+    from orderdesk.domain.resolution import CandidateChoice
+
+    unclear = OrderChanges(
+        evidence="ajoutez 4 cartouches",
+        cancel_whole_order=False,
+        changes=[LineChangeRequest(evidence="4 cartouches", action="add_line", quantity=4, product_text="cartouches")],
+    )
+    catalogue = catalogue_with_draft()
+    choose = FakeLLM(CandidateChoice(evidence="cartouches 35 mm", code="PR-C35"))
+    graph = build_graph(
+        classified_as("amendment"),
+        FakeLLM(None),
+        choose,
+        NoAgent(),
+        PROFILE,
+        FakeStorage(),
+        catalogue,
+        catalogue,
+        catalogue,
+        catalogue,
+        catalogue,
+        checkpointer=InMemorySaver(),
+        changes_llm=FakeLLM(unclear),
+    )
+    config = {"configurable": {"thread_id": "amend-choose"}}
+
+    graph.invoke({"email": make_email(sender=DURAND_EMAIL, body="Pour DUR-1203, ajoutez 4 cartouches.")}, config)
+
+    assert choose.calls  # the LLM choice step ran on the two cartridges
+    assert interrupt_value(graph, config)["draft"]["lines"][-1]["product"]["code"] == "PR-C35"
+
+
+def test_a_refused_change_tells_the_client_the_order_stays_as_it_was() -> None:
+    graph, config, catalogue, _ = run("amendment", "Pour DUR-1203, les colonnes en noir mat.", FakeLLM(NEW_FINISH))
+
+    graph.invoke(
+        Command(resume={"action": "reject", "reviewer": "marc", "reason": "cannot_fulfil", "notify_client": True}),
+        config,
+    )
+
+    reply = interrupt_value(graph, config)["reply"]
+    assert reply["kind"] == "change_refused"
+    assert "DRAFT-0001 reste inchangée" in reply["body"] or "DRAFT-0001 stays as it was" in reply["body"]
+    assert "donner suite à cette commande" not in reply["body"]  # not the refusal of a new order
+    assert [line.code for line in catalogue.draft_quotations["DRAFT-0001"].lines] == ["FA21011", "FV31010"]
+
+
+def test_a_refused_cancellation_says_the_order_remains() -> None:
+    graph, config, catalogue, _ = run("cancellation", "Please cancel PO DUR-1203.", FakeLLM(CANCEL_ALL))
+
+    graph.invoke(
+        Command(resume={"action": "reject", "reviewer": "marc", "reason": "other", "notify_client": True}), config
+    )
+
+    body = interrupt_value(graph, config)["reply"]["body"]
+    assert "DRAFT-0001" in body and ("reste enregistrée" in body or "remains in place" in body)
+    assert catalogue.draft_state("DRAFT-0001") == "draft"
+
+
+def test_a_refused_change_without_notifying_the_client_ends_quietly() -> None:
+    graph, config, catalogue, _ = run("amendment", "Pour DUR-1203, les colonnes en noir mat.", FakeLLM(NEW_FINISH))
+
+    result = graph.invoke(
+        Command(resume={"action": "reject", "reviewer": "marc", "reason": "other", "notify_client": False}), config
+    )
+
+    assert result.get("reply_draft") is None
+    assert not graph.get_state(config).next  # finished: no reply, the draft unchanged
+    assert [line.code for line in catalogue.draft_quotations["DRAFT-0001"].lines] == ["FA21011", "FV31010"]

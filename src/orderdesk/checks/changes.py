@@ -1,15 +1,25 @@
 """An amendment or a cancellation of a DRAFT quotation, in plain code: the model's reading of the email
-(OrderChanges) becomes the new version a person reviews. The model gives line numbers and product words; code
-checks the numbers, finds the products in the catalogue and takes the prices from the ERP."""
+(OrderChanges) becomes the new version of the order, as order lines in the same shape Extract gives for a new
+order. The same Resolve ladder then finds each product (code, then the LLM choice, then the Resolver agent), and
+Validate prices it from the ERP. A cancellation needs none of that: the order as it is today is what gets cancelled.
+
+The model gives line numbers and product words; code checks the numbers and builds the lines:
+- a kept line, or a line with only a new quantity: its product is the code already on the order;
+- a replaced product: the model's words, with the old code taken out (models copy it from <order>); code first
+  tries to find the new product itself (the old product left out, its family preferred), else the ladder decides;
+- an added line: the model's words, or "same as usual" words that send it to the Resolver agent's past orders.
+"""
 
 import re
+from dataclasses import dataclass, field
 
 from orderdesk.catalogue.ports import ErpPort, ProductSearch
 from orderdesk.catalogue.text import code_key
 from orderdesk.checks.order import line_from_values
 from orderdesk.domain.catalogue import PastOrderLine, Product
 from orderdesk.domain.draft import DraftLine, DraftOrder
-from orderdesk.domain.orders import ChangeKind, ClientOrder, OrderChanges
+from orderdesk.domain.extraction import ExtractedLine, ExtractedOrder, ProductInfo
+from orderdesk.domain.orders import ChangeKind, ClientOrder, LineMark, OrderChanges
 from orderdesk.resolve.ladder import MAX_CANDIDATES, MIN_GAP, MIN_SCORE
 
 
@@ -18,13 +28,17 @@ def line_text(line: PastOrderLine) -> str:
     return f"{line.quantity:g} x {line.code} {line.name}{finish}"
 
 
+def without_code(text: str, code: str) -> str:
+    return " ".join(re.sub(re.escape(code), " ", text, flags=re.IGNORECASE).split())
+
+
 def find_product(text: str, search: ProductSearch, replaced: Product | None = None) -> Product | None:
-    """The product these words clearly name, or None (a person chooses).
+    """The product these words clearly name, or None (the ladder goes on).
     For a replaced line (replaced = the old product): the new product is another one, so the old code is taken out
-    of the words (models copy it from the order) and the old product out of the candidates; and the old product's
-    family is preferred: "en noir mat" means the same product in another finish."""
+    of the words and the old product out of the candidates; and the old product's family is preferred:
+    "en noir mat" means the same product in another finish."""
     if replaced is not None:
-        text = re.sub(re.escape(replaced.code), " ", text, flags=re.IGNORECASE)
+        text = without_code(text, replaced.code)
     candidates = sorted(search.search(text, MAX_CANDIDATES * 4), key=lambda c: -c.score)
     if replaced is not None:
         candidates = [c for c in candidates if code_key(c.product.code) != code_key(replaced.code)]
@@ -37,83 +51,112 @@ def find_product(text: str, search: ProductSearch, replaced: Product | None = No
     return candidates[0].product
 
 
-def _line(index: int, raw_text: str, quantity: float | None, product: Product | None, evidence: str | None):
+@dataclass(frozen=True)
+class ReadChanges:
+    """The outcome: a cancellation, an amendment (new lines for the ladder), or a problem for a person."""
+
+    kind: ChangeKind | None
+    lines: ExtractedOrder | None = None  # amend: the whole new version, in Extract's shape
+    marks: list[LineMark] = field(default_factory=list)  # amend: kept / changed / added, per line
+    problem: str | None = None
+
+
+def _refused(problem: str) -> ReadChanges:
+    return ReadChanges(kind=None, problem=problem)
+
+
+def _on_order(raw_text: str, quantity: float, code: str) -> ExtractedLine:
+    """A line whose product is the one already on the order. code_as_written holds the ORDER's code here (not the
+    client's words): the ladder's exact-code step finds it, with no alias or search."""
+    return ExtractedLine(raw_text=raw_text, quantity=quantity, product=ProductInfo(kind="named", code_as_written=code))
+
+
+def read_changes(order: ClientOrder, changes: OrderChanges, erp: ErpPort, search: ProductSearch) -> ReadChanges:
+    if changes.cancel_whole_order:
+        return ReadChanges(kind="cancel")
+    if not changes.changes:
+        return _refused("the model found no change to make")
+
+    count = len(order.lines)
+    removed: set[int] = set()
+    quantities: dict[int, float] = {}
+    replaced: dict[int, ExtractedLine] = {}
+    evidence: dict[int, str] = {}
+    added: list[ExtractedLine] = []
+    for change in changes.changes:
+        if change.action == "add_line":
+            if change.quantity is None or change.quantity <= 0:
+                return _refused("an added line needs a quantity")
+            if change.reference_text:  # "les mêmes cartouches que d'habitude": the answer is in past orders
+                product = ProductInfo(
+                    kind="previous_order", text=change.product_text, reference_text=change.reference_text
+                )
+            elif change.product_text:
+                product = ProductInfo(kind="named", text=change.product_text)
+            else:
+                return _refused("an added line needs product words")
+            added.append(ExtractedLine(raw_text=change.evidence, quantity=change.quantity, product=product))
+            continue
+
+        if change.line is None or not 1 <= change.line <= count:
+            return _refused(f"line {change.line} is not a line of {order.order_id}")
+        index = change.line - 1
+        if index in removed or (change.action == "remove_line" and (index in quantities or index in replaced)):
+            return _refused(f"line {change.line} is removed and changed at the same time")
+        evidence[index] = change.evidence
+        if change.action == "remove_line":
+            removed.add(index)
+        elif change.action == "set_quantity":
+            if change.quantity is None or change.quantity <= 0:
+                return _refused(f"line {change.line}: a new quantity must be greater than 0")
+            quantities[index] = change.quantity
+        else:  # replace_product
+            if not change.product_text:
+                return _refused(f"line {change.line}: a replaced product needs product words")
+            old_code = order.lines[index].code
+            words = without_code(change.product_text, old_code)
+            found = find_product(words, search, erp.get_product(old_code))
+            product = (
+                ProductInfo(kind="named", code_as_written=found.code)  # code found it: the ladder takes the code
+                if found is not None
+                else ProductInfo(kind="named", text=words or None)  # the ladder searches, then the LLM, the agent
+            )
+            replaced[index] = ExtractedLine(raw_text=change.evidence, quantity=1.0, product=product)
+            if change.quantity is not None and change.quantity > 0:
+                quantities[index] = change.quantity
+
+    if len(removed) == count and not added:  # every line removed: the client cancels the whole order
+        return ReadChanges(kind="cancel")
+
+    lines: list[ExtractedLine] = []
+    marks: list[LineMark] = []
+    for index, old in enumerate(order.lines):
+        if index in removed:
+            continue
+        quantity = quantities.get(index, old.quantity)
+        if index in replaced:
+            lines.append(replaced[index].model_copy(update={"quantity": quantity}))
+        elif index in quantities:
+            lines.append(_on_order(evidence[index], quantity, old.code))
+        else:
+            lines.append(_on_order(line_text(old), quantity, old.code))
+        marks.append("changed" if index in evidence else "kept")
+    lines.extend(added)
+    marks.extend(["added"] * len(added))
+    return ReadChanges(kind="amend", lines=ExtractedOrder(po_number=order.client_ref, lines=lines), marks=marks)
+
+
+def _line(index: int, raw_text: str, quantity: float | None, product: Product | None) -> DraftLine:
     return line_from_values(
-        line_index=index, raw_text=raw_text, quantity=quantity, unit=None, product=product, evidence=evidence
+        line_index=index, raw_text=raw_text, quantity=quantity, unit=None, product=product, evidence=None
     )
 
 
 def current_draft(order: ClientOrder, customer_id: int, erp: ErpPort) -> DraftOrder:
     """The order as it is, with today's ERP prices: what a cancellation proposes to cancel."""
     lines = [
-        _line(index, line_text(line), line.quantity, erp.get_product(line.code), None)
+        _line(index, line_text(line), line.quantity, erp.get_product(line.code))
         for index, line in enumerate(order.lines)
     ]
-    return _draft(order, customer_id, lines)
-
-
-def _draft(order: ClientOrder, customer_id: int, lines: list[DraftLine]) -> DraftOrder:
     total = round(sum(line.line_total or 0.0 for line in lines), 2)
     return DraftOrder(customer_id=customer_id, po_number=order.client_ref, lines=lines, total=total)
-
-
-def apply_changes(
-    order: ClientOrder,
-    changes: OrderChanges,
-    customer_id: int,
-    erp: ErpPort,
-    search: ProductSearch,
-) -> tuple[DraftOrder | None, ChangeKind | None, str | None]:
-    """(proposed draft, "amend" or "cancel", None), or (None, None, why a person must read the email)."""
-    if changes.cancel_whole_order:
-        return current_draft(order, customer_id, erp), "cancel", None
-    if not changes.changes:
-        return None, None, "the model found no change to make"
-
-    count = len(order.lines)
-    removed: set[int] = set()
-    products: dict[int, Product | None] = {}
-    quantities: dict[int, float] = {}
-    evidence: dict[int, str] = {}
-    added: list[DraftLine] = []
-    for change in changes.changes:
-        if change.action == "add_line":
-            if not change.product_text or change.quantity is None or change.quantity <= 0:
-                return None, None, "an added line needs product words and a quantity"
-            index = count + len(added)
-            product = find_product(change.product_text, search)
-            added.append(_line(index, change.product_text, change.quantity, product, change.evidence))
-            continue
-
-        if change.line is None or not 1 <= change.line <= count:
-            return None, None, f"line {change.line} is not a line of {order.order_id}"
-        index = change.line - 1
-        if index in removed:
-            return None, None, f"line {change.line} is removed and changed at the same time"
-        evidence[index] = change.evidence
-        if change.action == "remove_line":
-            if index in products or index in quantities:
-                return None, None, f"line {change.line} is removed and changed at the same time"
-            removed.add(index)
-        elif change.action == "set_quantity":
-            if change.quantity is None or change.quantity <= 0:
-                return None, None, f"line {change.line}: a new quantity must be greater than 0"
-            quantities[index] = change.quantity
-        else:  # replace_product
-            if not change.product_text:
-                return None, None, f"line {change.line}: a replaced product needs product words"
-            products[index] = find_product(change.product_text, search, erp.get_product(order.lines[index].code))
-            if change.quantity is not None and change.quantity > 0:
-                quantities[index] = change.quantity
-
-    if len(removed) == count and not added:  # every line removed: the client cancels the whole order
-        return current_draft(order, customer_id, erp), "cancel", None
-
-    lines: list[DraftLine] = []
-    for index, old_line in enumerate(order.lines):
-        if index in removed:
-            continue
-        product = products[index] if index in products else erp.get_product(old_line.code)
-        quantity = quantities.get(index, old_line.quantity)
-        lines.append(_line(index, line_text(old_line), quantity, product, evidence.get(index)))
-    return _draft(order, customer_id, [*lines, *added]), "amend", None

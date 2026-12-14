@@ -8,7 +8,7 @@ from orderdesk.domain.email import EmailContext
 from orderdesk.domain.extraction import ExtractedOrder
 from orderdesk.domain.grounding import GroundingIssue
 from orderdesk.domain.handoff import Handoff
-from orderdesk.domain.orders import ChangeKind, LinkedOrder
+from orderdesk.domain.orders import ChangeKind, LineMark, LinkedOrder
 from orderdesk.domain.reply import ReplyDecision, ReplyDraft
 from orderdesk.domain.resolution import ResolvedOrder
 from orderdesk.domain.review import ReviewDecision
@@ -34,4 +34,5 @@ class WorkflowState(BaseModel):
     linked_order: LinkedOrder | None = None  # the client's order the email is about
     link_needs_agent: bool = False  # code found no single order, but the client has orders: ask the Linker agent
     link_problem: str | None = None  # why OrderDesk does not change the order itself (shown in the hand-off note)
-    change_kind: ChangeKind | None = None  # what draft_order proposes for the linked DRAFT: amend it or cancel it
+    change_kind: ChangeKind | None = None  # what is proposed for the linked DRAFT: amend it or cancel it
+    change_marks: list[LineMark] = []  # amend: per extracted line, kept / changed / added (shown at review)

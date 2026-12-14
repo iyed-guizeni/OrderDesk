@@ -22,7 +22,7 @@ export const NODES: GraphNode[] = [
   { id: "handoff", x: 218, y: 420 },
   { id: "link", x: 72, y: 420 },
   { id: "link_agent", x: 72, y: 540 },
-  { id: "read_changes", x: 510, y: 540 },
+  { id: "read_changes", x: 300, y: 540 },
 ];
 
 /** Node names of the old stub branches (events of runs from before the hand-off existed): shown in its box. */
@@ -43,7 +43,8 @@ export const EDGES: [string, string][] = [
   ["link", "handoff"],
   ["link_agent", "read_changes"],
   ["link_agent", "handoff"],
-  ["read_changes", "review"], // only a DRAFT quotation is changed, after approval
+  ["read_changes", "resolve"], // an amendment: the lines go through the same ladder as a new order
+  ["read_changes", "review"], // a cancellation: straight to approval (only a DRAFT quotation is changed)
   ["read_changes", "handoff"],
   ["new_order", "resolve"],
   ["quote_request", "resolve"],
@@ -66,7 +67,7 @@ export const EDGES: [string, string][] = [
 export const edgeKey = (from: string, to: string) => `${from}>${to}`;
 
 /** Edges drawn top-to-bottom even though the boxes are also apart sideways (keeps the right column readable). */
-const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply", "link>read_changes"]);
+const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply", "link>read_changes", "read_changes>resolve", "read_changes>review"]);
 
 const byId = new Map(NODES.map((node) => [node.id, node]));
 

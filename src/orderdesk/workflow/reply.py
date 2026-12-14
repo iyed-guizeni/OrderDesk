@@ -37,6 +37,8 @@ def reply_kind(state: WorkflowState) -> tuple[ReplyKind, str | None]:
             return "cancelled", None
         return "confirmation", None
     if state.review_decision is not None and state.review_decision.notifies_client:
+        if state.change_kind is not None:  # the client asked to change an order: that order stays as it was
+            return "change_refused", None
         return "rejection", state.review_decision.reason
     if state.handoff is not None:
         return "acknowledgement", None
@@ -92,10 +94,11 @@ def make_draft_reply_node(llm: ChatLike | None, profile: str) -> Callable[[Workf
                     kind,
                     text,
                     state.approved_order,
-                    state.erp_quotation_id,
+                    state.erp_quotation_id or (state.linked_order.order.order_id if state.linked_order else None),
                     reason,
                     quote=state.draft_order if kind == "quote" else None,
                     team=state.handoff.team if state.handoff is not None else None,
+                    change=state.change_kind,
                 ),
                 drafted_by=drafted_by,
             )

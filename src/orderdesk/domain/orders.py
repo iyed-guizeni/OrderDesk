@@ -16,6 +16,7 @@ from orderdesk.domain.catalogue import PastOrderLine
 OrderState = Literal["draft", "confirmed", "cancelled"]
 FoundBy = Literal["reference", "agent"]
 ChangeKind = Literal["amend", "cancel"]
+LineMark = Literal["kept", "changed", "added"]  # how a line of an amended order relates to the order today
 NO_ORDER = "NONE"
 
 
@@ -76,6 +77,13 @@ class LineChangeRequest(BaseModel):
         description=(
             "For replace_product and add_line: the full wording of the wanted product, e.g. the product name "
             "from <order> with the new finish. No product code."
+        ),
+    )
+    reference_text: str | None = Field(
+        default=None,
+        description=(
+            "For add_line, when the client names no product but points to an earlier order "
+            "('comme d'habitude', 'the same as last time'): those exact words."
         ),
     )
 

@@ -57,8 +57,8 @@ group("describe", () => {
   });
 
   test("a proposed change, a cancellation and the ERP write say what they do", () => {
-    expect(describe(event("node_finished", "read_changes", { change: "amend", lines: 2, total: 636 }))).toBe(
-      "Change proposed: 2 lines, new total €636.00",
+    expect(describe(event("node_finished", "read_changes", { change: "amend", lines: 2 }))).toBe(
+      "Change read: 2 lines to match to products",
     );
     expect(describe(event("node_finished", "read_changes", { change: "cancel", total: 10 }))).toContain("Cancellation");
     expect(describe(event("node_finished", "write_draft", { quotation: "DRAFT-0003", action: "cancelled" }))).toBe(

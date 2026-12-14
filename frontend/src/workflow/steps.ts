@@ -60,6 +60,7 @@ const REPLY_KINDS: Record<string, string> = {
   acknowledgement: "Acknowledgement",
   amended: "Change confirmation",
   cancelled: "Cancellation confirmation",
+  change_refused: "Refused-change reply",
 };
 
 const ORDER_STATES: Record<string, string> = { draft: "draft quotation", confirmed: "confirmed order", cancelled: "cancelled" };
@@ -108,7 +109,7 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
       return "Linker agent found no order it could prove: a colleague takes over";
     case "read_changes":
       if (f.change === "cancel") return `Cancellation proposed (total ${money(f.total)})`;
-      if (f.change === "amend") return `Change proposed: ${plural(f.lines, "line")}, new total ${money(f.total)}`;
+      if (f.change === "amend") return `Change read: ${plural(f.lines, "line")} to match to products`;
       return "No clear change to make: a colleague takes over";
     case "resolve":
     case "choose":

@@ -80,6 +80,9 @@ export function editedTotal(lines: DraftLine[], edits: Record<number, Edit>): { 
 }
 
 /** For an amendment or a cancellation: which order, how it was found, and its lines today. */
+/** An amendment's line: kept as it was, changed by the client, or added (the client's words are shown for the last two). */
+const MARK_TEXT = { kept: "Kept", changed: "Changed", added: "Added" } as const;
+
 function ChangeBox({ change }: { change: OrderChange }) {
   const order = change.order;
   return (
@@ -224,7 +227,8 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
               return (
                 <tr key={line.line_index} className={`${line.issues.length ? "flag" : ""} ${edit.remove ? "removed" : ""}`}>
                   <td>
-                    <span className="said">{change ? `was: ${line.raw_text}` : `"${line.raw_text}"`}</span>
+                    {line.change && <span className={`mark ${line.change}`}>{MARK_TEXT[line.change]}</span>}
+                    <span className="said">{line.change === "kept" ? line.raw_text : `"${line.raw_text}"`}</span>
                     <br />
                     {line.product ? (
                       <>

@@ -25,6 +25,7 @@ class DraftLine(BaseModel):
     line_total: float | None
     issues: list[LineIssue] = []
     evidence: str | None = None
+    change: Literal["kept", "changed", "added"] | None = None  # amendments only: the line compared with today
 
 
 class OrderIssue(BaseModel):
