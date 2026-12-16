@@ -12,6 +12,16 @@ from orderdesk.workflow.state import WorkflowState
 
 
 def test_every_state_model_and_nested_model_is_allowed() -> None:
-    expected = {WorkflowState, EmailContext, EmailClassification, ExtractedOrder, RequestedDate, ResolvedOrder,
-                DraftOrder, ReviewDecision, ReplyDraft, ReplyDecision}
+    expected = {
+        WorkflowState,
+        EmailContext,
+        EmailClassification,
+        ExtractedOrder,
+        RequestedDate,
+        ResolvedOrder,
+        DraftOrder,
+        ReviewDecision,
+        ReplyDraft,
+        ReplyDecision,
+    }
     assert expected <= STATE_TYPES

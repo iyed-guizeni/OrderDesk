@@ -18,6 +18,7 @@ PDF_REF = AttachmentRef(filename="scan_0042.pdf", content_type="application/pdf"
 
 # ---------- extract_text ----------
 
+
 def test_pdf_text_is_extracted() -> None:
     text = extract_text(make_pdf("BON DE COMMANDE 5133 - PF60375 Qte 2"), "application/pdf", "bc.pdf")
     assert text is not None and "BON DE COMMANDE 5133" in text
@@ -34,6 +35,7 @@ def test_images_and_broken_files_give_none() -> None:
 
 
 # ---------- add_attachment_excerpt ----------
+
 
 def test_short_body_gets_the_attachment_text() -> None:
     storage = FakeStorage({"k/pdf": make_pdf("BON DE COMMANDE 5133")})
@@ -65,6 +67,7 @@ def test_excerpt_is_cut() -> None:
 
 
 # ---------- prompt ----------
+
 
 def test_prompt_shows_the_excerpt_only_when_present() -> None:
     excerpt = "[scan_0042.pdf]\nBON DE COMMANDE"

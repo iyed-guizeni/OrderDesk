@@ -1,4 +1,3 @@
-
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -31,10 +30,8 @@ def make_state(**changes) -> WorkflowState:
 
 
 def make_answer(**changes) -> EmailClassification:
-    fields = { "evidence": "Ci-joint notre bon de commande 4471", "label": "new_order",
-              "confidence": "high"}
+    fields = {"evidence": "Ci-joint notre bon de commande 4471", "label": "new_order", "confidence": "high"}
     return EmailClassification(**{**fields, **changes})
-
 
 
 def test_node_returns_only_the_classification() -> None:
@@ -43,7 +40,7 @@ def test_node_returns_only_the_classification() -> None:
 
     update = node(make_state())
 
-    assert update == {"classification": answer}  
+    assert update == {"classification": answer}
 
 
 def test_node_sends_system_prompt_then_the_email() -> None:
@@ -81,7 +78,8 @@ def test_provider_errors_are_not_hidden() -> None:
         node(make_state())
 
 
-#  the user prompt 
+#  the user prompt
+
 
 def test_prompt_puts_the_email_inside_tags() -> None:
     prompt = build_user_prompt(make_email())
@@ -100,8 +98,8 @@ def test_prompt_lists_attachment_names_but_never_storage_keys() -> None:
     prompt = build_user_prompt(make_email())
 
     assert "Attachments: BC_4471.pdf" in prompt
-    assert STORAGE_KEY not in prompt          # internal paths must not reach an external provider
-    assert "AttachmentRef(" not in prompt     # no Python repr in the prompt
+    assert STORAGE_KEY not in prompt  # internal paths must not reach an external provider
+    assert "AttachmentRef(" not in prompt  # no Python repr in the prompt
 
 
 def test_prompt_handles_empty_values() -> None:

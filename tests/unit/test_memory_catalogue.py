@@ -26,24 +26,36 @@ def test_same_origin_is_idempotent() -> None:
 
 def test_different_origins_get_different_ids() -> None:
     catalogue = MemoryCatalogue([])
-    first = catalogue.create_draft_quotation(QuotationRequest(
-        origin="OrderDesk 999-42", customer_id=2, client_ref=None,
-        lines=[QuotationLine(code="P1", quantity=1)],
-    ))
-    second = catalogue.create_draft_quotation(QuotationRequest(
-        origin="OrderDesk 999-43", customer_id=2, client_ref=None,
-        lines=[QuotationLine(code="P1", quantity=1)],
-    ))
+    first = catalogue.create_draft_quotation(
+        QuotationRequest(
+            origin="OrderDesk 999-42",
+            customer_id=2,
+            client_ref=None,
+            lines=[QuotationLine(code="P1", quantity=1)],
+        )
+    )
+    second = catalogue.create_draft_quotation(
+        QuotationRequest(
+            origin="OrderDesk 999-43",
+            customer_id=2,
+            client_ref=None,
+            lines=[QuotationLine(code="P1", quantity=1)],
+        )
+    )
 
     assert first != second
 
 
 def test_draft_never_appears_in_confirmed_orders() -> None:
     catalogue = MemoryCatalogue([])
-    catalogue.create_draft_quotation(QuotationRequest(
-        origin="OrderDesk 999-42", customer_id=2, client_ref=None,
-        lines=[QuotationLine(code="P1", quantity=1)],
-    ))
+    catalogue.create_draft_quotation(
+        QuotationRequest(
+            origin="OrderDesk 999-42",
+            customer_id=2,
+            client_ref=None,
+            lines=[QuotationLine(code="P1", quantity=1)],
+        )
+    )
 
     assert catalogue.past_orders(2, 10) == []
     assert catalogue.get_order(2, "DRAFT-0001") is None

@@ -1,4 +1,3 @@
-
 from collections.abc import Sequence
 from typing import Any
 
@@ -9,7 +8,7 @@ class FakeLLM:
             raise ValueError("give FakeLLM at least one answer")
         self._answers = list(answers)
         self.calls: list[Sequence[Any]] = []
-    
+
     def invoke(self, messages: Sequence[Any]) -> Any:
         self.calls.append(messages)
         answer = self._answers.pop(0) if len(self._answers) > 1 else self._answers[0]
@@ -23,6 +22,7 @@ class FakeLLM:
         if not self.calls:
             raise AssertionError("FakeLLM was never called")
         return self.calls[-1]
+
 
 class FakeStorage:
     """Storage in memory: key -> bytes. A missing key raises KeyError, like a missing file would fail."""

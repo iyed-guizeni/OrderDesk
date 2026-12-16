@@ -16,15 +16,17 @@ def _approved() -> DraftOrder:
     return DraftOrder(
         customer_id=1,
         po_number="4471",
-        lines=[DraftLine(
-            line_index=0,
-            raw_text="PF60375",
-            quantity=5,
-            unit="piece",
-            product=PRODUCT,
-            unit_price=175.0,
-            line_total=875.0,
-        )],
+        lines=[
+            DraftLine(
+                line_index=0,
+                raw_text="PF60375",
+                quantity=5,
+                unit="piece",
+                product=PRODUCT,
+                unit_price=175.0,
+                line_total=875.0,
+            )
+        ],
         total=875.0,
     )
 
@@ -32,11 +34,13 @@ def _approved() -> DraftOrder:
 def test_confirmation_drafted_by_llm() -> None:
     email = make_email()
     state = WorkflowState(email=email, approved_order=_approved(), erp_quotation_id="DRAFT-0081")
-    fake = FakeLLM(ReplyText(
-        language="fr",
-        opening="Bonjour Julien,\n\nMerci pour votre commande.",
-        closing="Cordialement",
-    ))
+    fake = FakeLLM(
+        ReplyText(
+            language="fr",
+            opening="Bonjour Julien,\n\nMerci pour votre commande.",
+            closing="Cordialement",
+        )
+    )
     update = make_draft_reply_node(fake, PROFILE)(state)
     reply = update["reply_draft"]
     assert reply.drafted_by == "llm"

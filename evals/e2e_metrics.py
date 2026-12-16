@@ -26,8 +26,8 @@ def score_email(outputs: dict, expected: dict) -> dict:
         return {"providers_failed": True, "seconds": outputs.get("seconds")}
     want = [line["code"] for line in expected["lines"]]
     got = [line["code"] for line in outputs["lines"]]
-    pairs = list(zip(want, got))
-    extra = got[len(want):]  # lines the client did not write
+    pairs = list(zip(want, got, strict=False))  # the model may add or miss lines
+    extra = got[len(want) :]  # lines the client did not write
     correct = sum(w == g for w, g in pairs)
     silent_wrong = sum(g is not None and g != w for w, g in pairs) + sum(g is not None for g in extra)
     label_correct = outputs["label"] == expected["label"]
@@ -40,7 +40,7 @@ def score_email(outputs: dict, expected: dict) -> dict:
         "lines_correct": correct,
         "silent_wrong": silent_wrong,
         "missed": sum(w is not None and g is None for w, g in pairs) + max(0, len(want) - len(got)),
-        "lines_automatic": sum(g is not None for g in got[:len(want)]),
+        "lines_automatic": sum(g is not None for g in got[: len(want)]),
         "email_correct": label_correct and po_correct and len(got) == len(want) and correct == len(want),
         "providers_failed": False,
         "seconds": outputs["seconds"],

@@ -3,8 +3,9 @@
 import csv
 import io
 import logging
-from pypdf import PdfReader
+
 from openpyxl import load_workbook
+from pypdf import PdfReader
 
 log = logging.getLogger(__name__)
 

@@ -25,9 +25,7 @@ def test_new_email_is_stored_with_its_attachment(conn: psycopg.Connection, stora
     result = ingest_email(conn, storage, TEST_TENANT, fixture_bytes("01_karim_order_BM-2291.eml"))
 
     assert result.status == "new"
-    row = conn.execute(
-        "SELECT from_address, subject, raw_key FROM emails WHERE id = %s", (result.email_id,)
-    ).fetchone()
+    row = conn.execute("SELECT from_address, subject, raw_key FROM emails WHERE id = %s", (result.email_id,)).fetchone()
     assert row is not None
     assert row[0] == "karim@btp-martin.fr"
     assert row[1] == "Commande BM-2291 - livraison jeudi"
@@ -43,9 +41,7 @@ def test_new_email_is_stored_with_its_attachment(conn: psycopg.Connection, stora
 def test_new_email_gets_one_pending_job(conn: psycopg.Connection, storage: LocalStorage) -> None:
     result = ingest_email(conn, storage, TEST_TENANT, fixture_bytes("01_karim_order_BM-2291.eml"))
 
-    jobs = conn.execute(
-        "SELECT kind, status, attempts FROM jobs WHERE email_id = %s", (result.email_id,)
-    ).fetchall()
+    jobs = conn.execute("SELECT kind, status, attempts FROM jobs WHERE email_id = %s", (result.email_id,)).fetchall()
     assert jobs == [("process_email", "pending", 0)]
 
 
@@ -63,8 +59,7 @@ def test_same_email_twice_is_stored_once(conn: psycopg.Connection, storage: Loca
 
 def test_whole_folder(conn: psycopg.Connection, storage: LocalStorage) -> None:
     statuses = [
-        ingest_email(conn, storage, TEST_TENANT, path.read_bytes()).status
-        for path in sorted(FIXTURES.glob("*.eml"))
+        ingest_email(conn, storage, TEST_TENANT, path.read_bytes()).status for path in sorted(FIXTURES.glob("*.eml"))
     ]
 
     assert statuses == ["new", "new", "new", "duplicate"]
@@ -74,9 +69,7 @@ def test_whole_folder(conn: psycopg.Connection, storage: LocalStorage) -> None:
 def test_reply_keeps_thread_headers(conn: psycopg.Connection, storage: LocalStorage) -> None:
     result = ingest_email(conn, storage, TEST_TENANT, fixture_bytes("03_karim_correction_reply.eml"))
 
-    row = conn.execute(
-        "SELECT in_reply_to, references_ids FROM emails WHERE id = %s", (result.email_id,)
-    ).fetchone()
+    row = conn.execute("SELECT in_reply_to, references_ids FROM emails WHERE id = %s", (result.email_id,)).fetchone()
     assert row == (
         "<20261021093010.77c1@dupont-fixations.fr>",
         ["<20261021091402.4f7a@btp-martin.fr>", "<20261021093010.77c1@dupont-fixations.fr>"],

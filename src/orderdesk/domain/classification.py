@@ -17,7 +17,8 @@ class EmailClassification(BaseModel):
         description=(
             "new_order: the client commits to buying products or spare parts (quantities, a purchase order, "
             "'same as last time'). "
-            "amendment: the client changes an order already placed (quantity, model, finish, date, address, adds a line). "
+            "amendment: the client changes an order already placed "
+            "(quantity, model, finish, date, address, adds a line). "
             "cancellation: the client cancels a whole order or a line of it. "
             "quote_request: the client asks for a price, availability or lead time WITHOUT committing yet. "
             "after_sales: a problem with a product already delivered or installed (leak, defect, broken or missing "

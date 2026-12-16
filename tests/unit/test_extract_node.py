@@ -22,7 +22,8 @@ def make_storage() -> FakeStorage:
 
 
 def make_answer() -> ExtractedOrder:
-    line = ExtractedLine(raw_text="PF60375 Qte 2", quantity=2, product=ProductInfo(kind="named", code_as_written="PF60375"))
+    product = ProductInfo(kind="named", code_as_written="PF60375")
+    line = ExtractedLine(raw_text="PF60375 Qte 2", quantity=2, product=product)
     return ExtractedOrder(po_number="5133", lines=[line])
 
 

@@ -1,6 +1,4 @@
-"""Does each model extract what a sales assistant needs? 
-
-"""
+"""Does each model extract what a sales assistant needs?"""
 
 import argparse
 import hashlib
@@ -218,15 +216,26 @@ def run_case(extract, case: dict, email_id: int) -> dict:
         state, storage = build_input(case, email_id)
         update = extract(state, storage)
         order = update["extracted_order"]
-        row.update(status="ok", answer=order.model_dump(mode="json"), **score(case["expected"], order),
-                   grounding=[issue.model_dump() for issue in update["grounding_issues"]])
+        row.update(
+            status="ok",
+            answer=order.model_dump(mode="json"),
+            **score(case["expected"], order),
+            grounding=[issue.model_dump() for issue in update["grounding_issues"]],
+        )
     except Exception as error:
         row["error"] = f"{type(error).__name__}: {' '.join(str(error).split())}"[:500]
         if _is_api_error(error):
             row.update(status="api_error")
         else:  # the model answered with something unusable: a critical failure
-            row.update(status="invalid_answer", critical_ok=False, perfect=False, critical=[], minor=[],
-                       invented_lines=0, problems=["the model gave no valid ExtractedOrder"])
+            row.update(
+                status="invalid_answer",
+                critical_ok=False,
+                perfect=False,
+                critical=[],
+                minor=[],
+                invented_lines=0,
+                problems=["the model gave no valid ExtractedOrder"],
+            )
     row["seconds"] = round(time.perf_counter() - start, 2)
     return row
 
@@ -287,8 +296,11 @@ def verdict(m: dict, rows: list[dict]) -> tuple[str, list[str]]:
     reasons = []
     if m["critical_clean_rate"] < BAR_CRITICAL_CLEAN:
         reasons.append(f"critical-clean cases {m['critical_clean_rate']:.0%} < {BAR_CRITICAL_CLEAN:.0%}")
-    easy_failed = [row["id"] for row in rows if row["difficulty"] == "easy" and row["status"] != "api_error"
-                   and not row["critical_ok"]]
+    easy_failed = [
+        row["id"]
+        for row in rows
+        if row["difficulty"] == "easy" and row["status"] != "api_error" and not row["critical_ok"]
+    ]
     if easy_failed:
         reasons.append(f"critical mistakes on easy cases: {', '.join(easy_failed)}")
     if m["invented_lines"]:
@@ -360,10 +372,22 @@ def _save(result: dict) -> None:
     run_file = RESULTS_DIR / f"{datetime.now():%Y-%m-%d_%H%M%S}_{safe_model}.json"
     run_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     m = result["metrics"]
-    summary = {key: result[key] for key in ("date", "provider", "model", "dataset", "prompt_sha", "verdict")} | {
-        key: m[key] for key in ("critical_clean", "scored", "minor_fields_rate", "invented_lines", "api_errors",
-                                "critical_clean_per_difficulty", "mean_seconds")
-    } | {"file": run_file.name}
+    summary = (
+        {key: result[key] for key in ("date", "provider", "model", "dataset", "prompt_sha", "verdict")}
+        | {
+            key: m[key]
+            for key in (
+                "critical_clean",
+                "scored",
+                "minor_fields_rate",
+                "invented_lines",
+                "api_errors",
+                "critical_clean_per_difficulty",
+                "mean_seconds",
+            )
+        }
+        | {"file": run_file.name}
+    )
     with (RESULTS_DIR / "history.jsonl").open("a", encoding="utf-8") as history:
         history.write(json.dumps(summary, ensure_ascii=False) + "\n")
     result["file"] = str(run_file)
@@ -372,14 +396,17 @@ def _save(result: dict) -> None:
 def _print_report(result: dict, rows: list[dict]) -> None:
     m = result["metrics"]
     print(f"\nVERDICT: {result['verdict']}" + "".join(f"\n  - {reason}" for reason in result["reasons"]))
-    print(f"Critical-clean cases: {m['critical_clean']}/{m['scored']} ({m['critical_clean_rate']:.0%})"
-          f"   per difficulty: {m['critical_clean_per_difficulty']}")
-    print(f"Perfect cases: {m['perfect']}/{m['scored']}   minor fields: {m['minor_fields_rate']:.0%}"
-          f"   invented lines: {m['invented_lines']}   invalid answers: {m['invalid_answers']}"
-          f"   API errors: {m['api_errors']}   mean time: {m['mean_seconds']}s")
     print(
-        f"Grounding: {m['grounding_flagged']} case(s) flagged, "
-        f"{m['grounding_false_alarms']} of them on right answers"
+        f"Critical-clean cases: {m['critical_clean']}/{m['scored']} ({m['critical_clean_rate']:.0%})"
+        f"   per difficulty: {m['critical_clean_per_difficulty']}"
+    )
+    print(
+        f"Perfect cases: {m['perfect']}/{m['scored']}   minor fields: {m['minor_fields_rate']:.0%}"
+        f"   invented lines: {m['invented_lines']}   invalid answers: {m['invalid_answers']}"
+        f"   API errors: {m['api_errors']}   mean time: {m['mean_seconds']}s"
+    )
+    print(
+        f"Grounding: {m['grounding_flagged']} case(s) flagged, {m['grounding_false_alarms']} of them on right answers"
     )
     for field, value in m["fields"].items():
         print(f"  {field:<20} {value}")
@@ -415,9 +442,11 @@ def main() -> None:
     print("\n=== summary ===")
     for r in results:
         m = r["metrics"]
-        print(f"{r['verdict']:<10} {r['model']:<42} critical-clean {m['critical_clean']:>2}/{m['scored']}"
-              f"  minor {m['minor_fields_rate']:.0%}  invented {m['invented_lines']}  API errors {m['api_errors']}"
-              f"  {m['mean_seconds']}s/case")
+        print(
+            f"{r['verdict']:<10} {r['model']:<42} critical-clean {m['critical_clean']:>2}/{m['scored']}"
+            f"  minor {m['minor_fields_rate']:.0%}  invented {m['invented_lines']}  API errors {m['api_errors']}"
+            f"  {m['mean_seconds']}s/case"
+        )
     passing = sorted((r for r in results if r["verdict"] == "PASS"), key=lambda r: r["metrics"]["mean_seconds"])
     if passing:
         print("\nSuggested PROVIDER_CHAIN order (passing models, fastest first):")

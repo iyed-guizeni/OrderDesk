@@ -103,8 +103,13 @@ def test_search_says_when_products_were_cut() -> None:
 
 
 def unresolved(reason: str, *candidates: Product) -> LineResolution:
-    return LineResolution(line_index=0, status="unresolved", reason=reason, next_step="agent",
-                          candidates=[Candidate(product=p, score=1.0) for p in candidates])
+    return LineResolution(
+        line_index=0,
+        status="unresolved",
+        reason=reason,
+        next_step="agent",
+        candidates=[Candidate(product=p, score=1.0) for p in candidates],
+    )
 
 
 def proposal(code: str, source: str = "catalogue", order_id: str | None = None) -> AgentProposal:
@@ -113,8 +118,9 @@ def proposal(code: str, source: str = "catalogue", order_id: str | None = None) 
 
 def written(raw: str, text: str | None = "colonne", code: str | None = None) -> ExtractedLine:
     kind = "named" if text or code else "previous_order"
-    return ExtractedLine.model_validate({"raw_text": raw, "product": {"kind": kind, "text": text,
-                                                                      "code_as_written": code}})
+    return ExtractedLine.model_validate(
+        {"raw_text": raw, "product": {"kind": kind, "text": text, "code_as_written": code}}
+    )
 
 
 NAMED = written("2 colonnes thermostatiques")
@@ -159,8 +165,9 @@ def test_same_as_last_time_with_no_product_word_needs_a_one_product_order() -> N
     two_products = MemoryCatalogue([CARTRIDGE, BLACK], past_orders={ME.id: [order("SO-300", 1, CARTRIDGE, BLACK)]})
     no_word = written("et 2 comme la dernière fois", text=None)
 
-    _, problem = check_proposal(proposal("CAR-35", "past_order", "SO-300"), no_word, unresolved("previous_order"),
-                                two_products, ME)
+    _, problem = check_proposal(
+        proposal("CAR-35", "past_order", "SO-300"), no_word, unresolved("previous_order"), two_products, ME
+    )
     product, _ = check(proposal("CAR-35", "past_order", "SO-101"), unresolved("previous_order"), no_word)
 
     assert problem == "the client names no product and order SO-300 has 2"

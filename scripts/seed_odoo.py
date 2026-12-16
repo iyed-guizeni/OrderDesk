@@ -91,9 +91,7 @@ def seed_products(odoo: Odoo) -> dict[str, int]:
             ids[p["default_code"]] = existing
             print(f"  product exists  : {p['default_code']}")
         else:
-            ids[p["default_code"]] = odoo.call(
-                "product.product", "create", {**p, "type": "consu", "sale_ok": True}
-            )
+            ids[p["default_code"]] = odoo.call("product.product", "create", {**p, "type": "consu", "sale_ok": True})
             print(f"  product created : {p['default_code']}")
     return ids
 
@@ -103,17 +101,12 @@ def create_order(odoo: Odoo, customers: dict[str, int], products: dict[str, int]
     po = TEST_ORDER["po_number"]
 
     # Idempotency: if an order with this customer reference already exists, don't create another.
-    existing = odoo.find_one(
-        "sale.order", [["partner_id", "=", partner_id], ["client_order_ref", "=", po]]
-    )
+    existing = odoo.find_one("sale.order", [["partner_id", "=", partner_id], ["client_order_ref", "=", po]])
     if existing:
         print(f"  order exists    : PO {po} -> sale.order id {existing}")
         return existing
 
-    lines = [
-        [0, 0, {"product_id": products[code], "product_uom_qty": qty}]
-        for code, qty in TEST_ORDER["lines"]
-    ]
+    lines = [[0, 0, {"product_id": products[code], "product_uom_qty": qty}] for code, qty in TEST_ORDER["lines"]]
     order_id = odoo.call(
         "sale.order",
         "create",

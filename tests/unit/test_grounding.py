@@ -10,8 +10,7 @@ BODY = "Bonjour,\n• 1,200 x washer kit WK-12\n3 mitigeurs Profilo noir brossé
 
 
 def make_line(raw_text: str, quantity: float | None = None, code: str | None = None) -> ExtractedLine:
-    return ExtractedLine(raw_text=raw_text, quantity=quantity,
-                         product=ProductInfo(kind="named", code_as_written=code))
+    return ExtractedLine(raw_text=raw_text, quantity=quantity, product=ProductInfo(kind="named", code_as_written=code))
 
 
 def issues_for(*lines: ExtractedLine, body: str = BODY, attachments: tuple[str, ...] = (), po: str | None = None):
@@ -27,7 +26,8 @@ def test_a_line_copied_from_the_email_is_grounded() -> None:
 
 
 def test_case_accents_bullets_and_punctuation_do_not_matter() -> None:
-    assert issues_for(make_line("1,200 x Washer-Kit WK-12", 1200, "WK-12"), make_line("3 MITIGEURS profilo noir brosse", 3)) == []
+    washers = make_line("1,200 x Washer-Kit WK-12", 1200, "WK-12")
+    assert issues_for(washers, make_line("3 MITIGEURS profilo noir brosse", 3)) == []
 
 
 def test_a_line_found_only_in_an_attachment_is_grounded() -> None:
@@ -41,7 +41,10 @@ def test_an_invented_line_is_flagged() -> None:
 
 
 def test_a_line_taken_from_a_quoted_message_is_flagged_as_such() -> None:
-    body = "Merci d'ajouter 2 douchettes noir mat.\n\n> Nous confirmons votre commande :\n> - 4 x PF60375 Mitigeur lavabo chrome"
+    body = (
+        "Merci d'ajouter 2 douchettes noir mat.\n\n"
+        "> Nous confirmons votre commande :\n> - 4 x PF60375 Mitigeur lavabo chrome"
+    )
 
     assert issues_for(make_line("4 x PF60375 Mitigeur lavabo chrome", 4, "PF60375"), body=body) == [
         ("line_only_in_quoted_text", 0)

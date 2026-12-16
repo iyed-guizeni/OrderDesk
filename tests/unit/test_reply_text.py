@@ -45,15 +45,17 @@ def test_render_confirmation_fr_exact() -> None:
     approved = DraftOrder(
         customer_id=1,
         po_number="4471",
-        lines=[DraftLine(
-            line_index=0,
-            raw_text="PF60375",
-            quantity=5,
-            unit="piece",
-            product=product,
-            unit_price=175.0,
-            line_total=875.0,
-        )],
+        lines=[
+            DraftLine(
+                line_index=0,
+                raw_text="PF60375",
+                quantity=5,
+                unit="piece",
+                product=product,
+                unit_price=175.0,
+                line_total=875.0,
+            )
+        ],
         total=875.0,
     )
     text = ReplyText(
@@ -77,15 +79,17 @@ def test_render_confirmation_en_without_po_and_without_price() -> None:
     approved = DraftOrder(
         customer_id=1,
         po_number=None,
-        lines=[DraftLine(
-            line_index=0,
-            raw_text="mixer",
-            quantity=1.5,
-            unit="piece",
-            product=product,
-            unit_price=None,
-            line_total=None,
-        )],
+        lines=[
+            DraftLine(
+                line_index=0,
+                raw_text="mixer",
+                quantity=1.5,
+                unit="piece",
+                product=product,
+                unit_price=None,
+                line_total=None,
+            )
+        ],
         total=0.0,
     )
     text = ReplyText(language="en", opening="Hello,", closing="Best regards")

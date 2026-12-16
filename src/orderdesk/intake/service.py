@@ -11,8 +11,8 @@ import psycopg
 
 from orderdesk.domain.models import ParsedEmail
 from orderdesk.intake.parser import EmailParseError, parse_email
-from orderdesk.storage import Storage
 from orderdesk.jobs.queue import enqueue
+from orderdesk.storage import Storage
 
 Status = Literal["new", "duplicate", "rejected"]
 

@@ -39,8 +39,11 @@ def run_facts(run: AgentRun | None, seconds: float) -> dict:
         "stop_reason": run.stop_reason if run else "providers_failed",
         "proposal": run.proposal.model_dump() if run and run.proposal else None,
         "tool_calls": [{"name": c["name"], "args": c["args"]} for m in answers for c in m.tool_calls],
-        "tool_replies": [{"name": m.name, "status": m.status, "content": str(m.content)}
-                         for m in messages if isinstance(m, ToolMessage)],
+        "tool_replies": [
+            {"name": m.name, "status": m.status, "content": str(m.content)}
+            for m in messages
+            if isinstance(m, ToolMessage)
+        ],
         "model_calls": len(answers),
         "tokens": sum((m.usage_metadata or {}).get("total_tokens", 0) for m in answers),
         "seconds": round(seconds, 2),

@@ -65,8 +65,13 @@ def test_the_four_outcomes() -> None:
 
 
 def test_errors_repeats_and_invented_lookups_are_counted() -> None:
-    scores = scores_of(call("get_product", code="CAR-77"), call("get_product", code="CAR-77"),
-                       call("AgentProposal", code="CAR-35"), call("find_past_orders"), answer("CAR-35"))
+    scores = scores_of(
+        call("get_product", code="CAR-77"),
+        call("get_product", code="CAR-77"),
+        call("AgentProposal", code="CAR-35"),
+        call("find_past_orders"),
+        answer("CAR-35"),
+    )
 
     # the 2nd lookup is a repeat, not invented: the 1st reply quoted the code back
     assert (scores["invented_lookups"], scores["repeated_calls"], scores["model_errors"]) == (1, 1, 1)
@@ -79,8 +84,12 @@ def test_a_code_invented_inside_a_search_is_counted() -> None:
 
 
 def test_codes_read_in_the_line_or_a_tool_result_are_not_invented() -> None:
-    scores = scores_of(call("find_past_orders"), call("get_product", code="CAR-35"),
-                       call("search_catalogue", text="cartouche 35mm"), answer("CAR-35"))
+    scores = scores_of(
+        call("find_past_orders"),
+        call("get_product", code="CAR-35"),
+        call("search_catalogue", text="cartouche 35mm"),
+        answer("CAR-35"),
+    )
 
     assert scores["invented_lookups"] == 0  # CAR-35 came from find_past_orders; 35mm is not a code
 
@@ -88,8 +97,15 @@ def test_codes_read_in_the_line_or_a_tool_result_are_not_invented() -> None:
 # ---------- the experiment ----------
 
 
-GOOD = {"correct": True, "silent_wrong": False, "providers_failed": False, "invented_lookups": 0, "model_calls": 2,
-        "seconds": 1.0, "tokens": 100}
+GOOD = {
+    "correct": True,
+    "silent_wrong": False,
+    "providers_failed": False,
+    "invented_lookups": 0,
+    "model_calls": 2,
+    "seconds": 1.0,
+    "tokens": 100,
+}
 
 
 def test_the_verdict() -> None:

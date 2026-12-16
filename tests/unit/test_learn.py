@@ -29,8 +29,15 @@ def _extracted_line(
 def _approved(*, product: Product = PRODUCT, lines: list[int] | None = None) -> DraftOrder:
     line_indexes = [0] if lines is None else lines
     draft_lines = [
-        DraftLine(line_index=index, raw_text="robinet noir", quantity=2, unit="piece",
-                  product=product, unit_price=175.0, line_total=350.0)
+        DraftLine(
+            line_index=index,
+            raw_text="robinet noir",
+            quantity=2,
+            unit="piece",
+            product=product,
+            unit_price=175.0,
+            line_total=350.0,
+        )
         for index in line_indexes
     ]
     return DraftOrder(customer_id=CUSTOMER.id, po_number=None, lines=draft_lines, total=350.0)
@@ -46,11 +53,13 @@ def test_named_words_are_learned() -> None:
 
 
 def test_previous_missing_and_code_only_lines_are_not_learned() -> None:
-    extracted = ExtractedOrder(lines=[
-        _extracted_line(kind="previous_order"),
-        _extracted_line(kind="missing", text=None),
-        _extracted_line(code="PF60375"),
-    ])
+    extracted = ExtractedOrder(
+        lines=[
+            _extracted_line(kind="previous_order"),
+            _extracted_line(kind="missing", text=None),
+            _extracted_line(code="PF60375"),
+        ]
+    )
 
     assert aliases_to_learn(_approved(lines=[0, 1, 2]), extracted) == []
 
@@ -101,13 +110,27 @@ def test_loop_closes_with_alias_lookup() -> None:
 
 def test_unknown_customer_learns_nothing() -> None:
     catalogue = MemoryCatalogue([PRODUCT])
-    approved = DraftOrder(customer_id=None, po_number=None, lines=[DraftLine(
-        line_index=0, raw_text="robinet noir", quantity=2, unit="piece", product=PRODUCT,
-        unit_price=175.0, line_total=350.0,
-    )], total=350.0)
+    approved = DraftOrder(
+        customer_id=None,
+        po_number=None,
+        lines=[
+            DraftLine(
+                line_index=0,
+                raw_text="robinet noir",
+                quantity=2,
+                unit="piece",
+                product=PRODUCT,
+                unit_price=175.0,
+                line_total=350.0,
+            )
+        ],
+        total=350.0,
+    )
 
-    update = make_learn_node(catalogue)(WorkflowState(
-        email=make_email(), approved_order=approved, extracted_order=ExtractedOrder(lines=[_extracted_line()])
-    ))
+    update = make_learn_node(catalogue)(
+        WorkflowState(
+            email=make_email(), approved_order=approved, extracted_order=ExtractedOrder(lines=[_extracted_line()])
+        )
+    )
 
     assert update == {"learned_aliases": 0, "forgotten_aliases": 0}

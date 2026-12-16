@@ -22,7 +22,8 @@ from tests.fakes import FakeLLM, FakeStorage
 BAINS = Customer(id=2, name="Bains & Co")  # in the demo history: SO-2291 has CAR-35
 CATALOGUE = MemoryCatalogue(DEMO_PRODUCTS, {"contact@bains-and-co.example": BAINS}, past_orders=DEMO_PAST_ORDERS)
 SAME_AS_LAST_TIME = ExtractedLine(
-    raw_text="4 cartouches comme la dernière fois", quantity=4,
+    raw_text="4 cartouches comme la dernière fois",
+    quantity=4,
     product=ProductInfo(kind="previous_order", text="cartouches", reference_text="comme la dernière fois"),
 )
 _ids = itertools.count()
@@ -33,8 +34,13 @@ def call(name: str, **args) -> AIMessage:
 
 
 def answer(code: str, source: str = "past_order", order_id: str | None = "SO-2291") -> AIMessage:
-    return call("AgentProposal", evidence="SO-2291 | 2026-10-02 | CAR-35 | qty 4", source=source,
-                source_order_id=order_id, code=code)
+    return call(
+        "AgentProposal",
+        evidence="SO-2291 | 2026-10-02 | CAR-35 | qty 4",
+        source=source,
+        source_order_id=order_id,
+        code=code,
+    )
 
 
 class FakeAgentLLM:
@@ -172,7 +178,6 @@ def test_an_unknown_sender_gets_no_history_tool() -> None:
 
     assert "find_past_orders" not in agent.bound
     assert result.evidence == "proposal rejected: the agent found nothing"
-
 
 
 # ---------- the loop alone: what the evals read ----------
