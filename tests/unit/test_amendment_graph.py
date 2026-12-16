@@ -38,7 +38,7 @@ class FakeAgentLLM:
 
     def invoke(self, messages):
         answer = self.llm.invoke(list(messages))
-        return answer.model_copy() if isinstance(answer, AIMessage) else answer
+        return answer.model_copy(update={"id": None}) if isinstance(answer, AIMessage) else answer  # a new id each time
 
 
 class NoAgent:

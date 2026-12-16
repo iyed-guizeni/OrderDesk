@@ -56,7 +56,9 @@ class FakeAgentLLM:
 
     def invoke(self, messages):
         answer = self.llm.invoke(list(messages))
-        return answer.model_copy() if isinstance(answer, AIMessage) else answer  # a real model: a new message
+        return (
+            answer.model_copy(update={"id": None}) if isinstance(answer, AIMessage) else answer
+        )  # a real model: a new message, with a new id
 
 
 def previous_order_line() -> LineResolution:
