@@ -29,10 +29,20 @@ def _stored(outcome: str, lines: list[LineOutcome] | None = None) -> StoredOutco
 
 def test_feedback_items_for_outcomes() -> None:
     unchanged = _stored("approved_unchanged")
-    corrected = _stored("corrected", [LineOutcome(
-        line_index=0, kind="quantity_changed", proposed_code="PF60375", final_code="PF60375",
-        proposed_quantity=1, final_quantity=2, proposed_by="search",
-    )])
+    corrected = _stored(
+        "corrected",
+        [
+            LineOutcome(
+                line_index=0,
+                kind="quantity_changed",
+                proposed_code="PF60375",
+                final_code="PF60375",
+                proposed_quantity=1,
+                final_quantity=2,
+                proposed_by="search",
+            )
+        ],
+    )
     rejected = _stored("rejected")
 
     assert len(feedback_items(unchanged)) == 1
@@ -72,8 +82,15 @@ def _handler_with(monkeypatch: pytest.MonkeyPatch, stored: StoredOutcome | None,
 
 
 def test_feedback_comment_counts_the_lines() -> None:
-    line = LineOutcome(line_index=0, kind="unchanged", proposed_code="PF60375", final_code="PF60375",
-                       proposed_quantity=1, final_quantity=1, proposed_by="alias")
+    line = LineOutcome(
+        line_index=0,
+        kind="unchanged",
+        proposed_code="PF60375",
+        final_code="PF60375",
+        proposed_quantity=1,
+        final_quantity=1,
+        proposed_by="alias",
+    )
     assert feedback_items(_stored("approved_unchanged", [line, line]))[0]["comment"] == "0 of 2 lines changed"
 
 

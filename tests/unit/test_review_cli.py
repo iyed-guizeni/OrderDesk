@@ -6,9 +6,7 @@ from orderdesk.services.review import parse_changes
 
 
 def test_code_and_quantity_merge_for_same_line() -> None:
-    assert parse_changes(["1=PF60376"], ["1=3"], []) == [
-        {"line_index": 1, "code": "PF60376", "quantity": 3.0}
-    ]
+    assert parse_changes(["1=PF60376"], ["1=3"], []) == [{"line_index": 1, "code": "PF60376", "quantity": 3.0}]
 
 
 def test_remove_maps_to_review_line_change() -> None:

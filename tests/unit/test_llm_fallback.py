@@ -6,7 +6,7 @@ from orderdesk.domain.classification import EmailClassification
 from orderdesk.llm.client import AllProvidersFailed, FallbackLLM, Provider, classify_error
 from tests.fakes import FakeLLM
 
-GOOD = EmailClassification( evidence="Ci-joint notre BC", label="new_order", confidence="high")
+GOOD = EmailClassification(evidence="Ci-joint notre BC", label="new_order", confidence="high")
 MESSAGES = ["hello"]
 
 
@@ -27,6 +27,7 @@ def make(*providers: tuple[str, FakeLLM]) -> FallbackLLM:
 
 # ---------- sorting errors ----------
 
+
 @pytest.mark.parametrize(
     ("error", "kind"),
     [
@@ -42,6 +43,7 @@ def test_classify_error(error: Exception, kind: str) -> None:
 
 
 # ---------- fallback ----------
+
 
 def test_first_provider_answers() -> None:
     llm = make(("mistral", FakeLLM(GOOD)))
@@ -63,7 +65,7 @@ def test_invalid_answer_then_next_provider() -> None:
 
     assert llm.invoke(MESSAGES) == GOOD
     assert llm.last_call.provider == "groq"
-    assert llm.last_call.attempts == 3                     # 2 on mistral, 1 on groq
+    assert llm.last_call.attempts == 3  # 2 on mistral, 1 on groq
     assert all("invalid" in e for e in llm.last_call.errors)
 
 
@@ -72,7 +74,7 @@ def test_permanent_error_skips_the_provider_at_once() -> None:
     llm = make(("mistral", mistral), ("groq", FakeLLM(GOOD)))
 
     assert llm.invoke(MESSAGES) == GOOD
-    assert len(mistral.calls) == 1                         # not retried: it would fail again
+    assert len(mistral.calls) == 1  # not retried: it would fail again
     assert llm.waits == []
 
 
@@ -82,5 +84,5 @@ def test_all_providers_failing_raises_one_clear_error() -> None:
     with pytest.raises(AllProvidersFailed) as failure:
         llm.invoke(MESSAGES)
 
-    assert len(failure.value.errors) == 4                  # 2 attempts x 2 providers, all recorded
+    assert len(failure.value.errors) == 4  # 2 attempts x 2 providers, all recorded
     assert llm.last_call.provider is None

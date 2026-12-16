@@ -31,9 +31,10 @@ def _approved(product: Product | None = PRODUCT_A, quantity: float = 2) -> Draft
 
 
 def _resolved(method: str = "search") -> ResolvedOrder:
-    return ResolvedOrder(customer=None, lines=[LineResolution(
-        line_index=0, status="resolved", product=PRODUCT_A, method=method, next_step="done"
-    )])
+    return ResolvedOrder(
+        customer=None,
+        lines=[LineResolution(line_index=0, status="resolved", product=PRODUCT_A, method=method, next_step="done")],
+    )
 
 
 @pytest.mark.parametrize(

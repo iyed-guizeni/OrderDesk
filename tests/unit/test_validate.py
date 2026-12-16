@@ -123,12 +123,19 @@ def test_unknown_customer_and_no_lines() -> None:
 
 
 def test_a_po_of_another_customer_is_not_a_duplicate() -> None:
-    order = PastOrder(order_id="SO-2291", date=datetime.date(2026, 10, 2), client_ref="BC-2187",
-                      lines=[PastOrderLine(code="P1", name="Product", quantity=1)])
+    order = PastOrder(
+        order_id="SO-2291",
+        date=datetime.date(2026, 10, 2),
+        client_ref="BC-2187",
+        lines=[PastOrderLine(code="P1", name="Product", quantity=1)],
+    )
     catalogue = MemoryCatalogue([], past_orders={2: [order]})
 
-    draft = build_draft(ExtractedOrder(po_number="BC-2187", lines=[_line()]),
-                        _resolved(0, None, Customer(id=1, name="Other")), catalogue)
+    draft = build_draft(
+        ExtractedOrder(po_number="BC-2187", lines=[_line()]),
+        _resolved(0, None, Customer(id=1, name="Other")),
+        catalogue,
+    )
 
     assert draft.order_issues == []
 
@@ -170,8 +177,9 @@ def test_prices_never_reach_the_llm() -> None:
     from tests.factories import make_email
 
     product = Product(code="P1", name="Mitigeur", family="Mitigeur", list_price=987.65)
-    order = PastOrder(order_id="SO-1", date=datetime.date(2026, 10, 2),
-                      lines=[PastOrderLine(code="P1", name="Mitigeur", quantity=1)])
+    order = PastOrder(
+        order_id="SO-1", date=datetime.date(2026, 10, 2), lines=[PastOrderLine(code="P1", name="Mitigeur", quantity=1)]
+    )
     catalogue = MemoryCatalogue([product], past_orders={2: [order]})
     tools = {tool.name: tool for tool in make_resolver_tools(catalogue, catalogue, Customer(id=2, name="Bains"))}
 

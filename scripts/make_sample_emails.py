@@ -55,9 +55,7 @@ def garage_order() -> EmailMessage:
     msg["To"] = "orders@dupont-fixations.fr"
     msg["Subject"] = "commande"
     msg.set_content(
-        "Bonjour,\n\n"
-        "Pouvez-vous nous envoyer 2 boites de vis a bois 5x50 et 100 ecrous M10.\n\n"
-        "Merci,\nGarage Dubois\n"
+        "Bonjour,\n\nPouvez-vous nous envoyer 2 boites de vis a bois 5x50 et 100 ecrous M10.\n\nMerci,\nGarage Dubois\n"
     )
     return msg
 

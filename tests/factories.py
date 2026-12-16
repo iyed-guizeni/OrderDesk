@@ -1,11 +1,11 @@
 """Builders for test data: each test changes only the fields it is about."""
 
 import io
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from orderdesk.domain.email import AttachmentRef, EmailContext
 
-FRIDAY = datetime(2026, 11, 6, 9, 30, tzinfo=timezone.utc)
+FRIDAY = datetime(2026, 11, 6, 9, 30, tzinfo=UTC)
 
 
 def make_email(**changes) -> EmailContext:
@@ -24,7 +24,8 @@ def make_email(**changes) -> EmailContext:
 
 
 def make_attachment(filename: str, content_type: str) -> AttachmentRef:
-    return AttachmentRef(filename=filename, content_type=content_type, storage_key=f"tenants/999/attachments/{filename}")
+    key = f"tenants/999/attachments/{filename}"
+    return AttachmentRef(filename=filename, content_type=content_type, storage_key=key)
 
 
 def make_pdf(text: str) -> bytes:

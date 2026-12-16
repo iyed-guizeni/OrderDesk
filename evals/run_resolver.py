@@ -50,7 +50,7 @@ REPETITIONS = 3
 # ---------- the dataset ----------
 
 
-def load_cases() -> list[dict]: 
+def load_cases() -> list[dict]:
     return [json.loads(line) for line in CASES.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
@@ -60,12 +60,23 @@ def upload_dataset(client: Client, cases: list[dict]) -> str:
     name = f"orderdesk-resolver-{digest}"
     if not client.has_dataset(dataset_name=name):
         dataset = client.create_dataset(name, description=f"Resolver agent cases from {CASES.name} ({len(cases)})")
-        client.create_examples(dataset_id=dataset.id, examples=[
-            {"inputs": case["input"], "outputs": case["expected"],
-             "metadata": {"case": case["id"], "difficulty": case["difficulty"], "reason": case["input"]["reason"],
-                          "note": case["note"], "fault": bool(case["input"].get("fault"))}}
-            for case in cases
-        ])
+        client.create_examples(
+            dataset_id=dataset.id,
+            examples=[
+                {
+                    "inputs": case["input"],
+                    "outputs": case["expected"],
+                    "metadata": {
+                        "case": case["id"],
+                        "difficulty": case["difficulty"],
+                        "reason": case["input"]["reason"],
+                        "note": case["note"],
+                        "fault": bool(case["input"].get("fault")),
+                    },
+                }
+                for case in cases
+            ],
+        )
     return name
 
 
@@ -105,10 +116,18 @@ class FaultyCatalogue:
 def starting_point(inputs: dict) -> tuple[ExtractedLine, LineResolution]:
     """The line and the unresolved LineResolution the agent receives, read from the case as written."""
     line = ExtractedLine.model_validate(inputs["line"])
-    candidates = [Candidate(product=CATALOGUE.get_product(code), score=1.0)  # the agent never sees the score
-                  for code in inputs.get("candidates", [])]
-    resolution = LineResolution(line_index=0, status="unresolved", reason=inputs["reason"], candidates=candidates,
-                                evidence=inputs.get("earlier_note"), next_step="agent")
+    candidates = [
+        Candidate(product=CATALOGUE.get_product(code), score=1.0)  # the agent never sees the score
+        for code in inputs.get("candidates", [])
+    ]
+    resolution = LineResolution(
+        line_index=0,
+        status="unresolved",
+        reason=inputs["reason"],
+        candidates=candidates,
+        evidence=inputs.get("earlier_note"),
+        next_step="agent",
+    )
     return line, resolution
 
 
@@ -139,10 +158,13 @@ def experiment_summary(inputs: list[dict], outputs: list[dict], reference_output
     summary = summarize(
         [score_case(i, o, r, CATALOGUE) for i, o, r in zip(inputs, outputs, reference_outputs, strict=False)]
     )
-    return {"results": [
-        {"key": key, "value": value} if isinstance(value, str) else {"key": key, "score": value}
-        for key, value in summary.items() if value is not None
-    ]}
+    return {
+        "results": [
+            {"key": key, "value": value} if isinstance(value, str) else {"key": key, "score": value}
+            for key, value in summary.items()
+            if value is not None
+        ]
+    }
 
 
 # ---------- main ----------
@@ -153,8 +175,11 @@ def main() -> None:
     first = f"{PROVIDER_CHAIN[0][0]}:{PROVIDER_CHAIN[0][1]}"
     parser.add_argument("--model", default=first, help="provider:model, one model per experiment (no fallback)")
     parser.add_argument("--only", help="comma-separated case ids")
-    parser.add_argument("--repeat", action="store_true",
-                        help=f"run each case {REPETITIONS} times, in one experiment (default cases: REPEAT_CASES)")
+    parser.add_argument(
+        "--repeat",
+        action="store_true",
+        help=f"run each case {REPETITIONS} times, in one experiment (default cases: REPEAT_CASES)",
+    )
     args = parser.parse_args()
 
     load_dotenv(Path(__file__).parents[1] / ".env")  # the API keys: found from any folder the script runs in
@@ -177,15 +202,23 @@ def main() -> None:
         evaluators=[case_scores],
         summary_evaluators=[experiment_summary],
         experiment_prefix=f"resolver-{model.split('/')[-1]}" + ("-repeat" if args.repeat else ""),
-        metadata={"model": args.model, "max_model_calls": MAX_MODEL_CALLS, "repetitions": repetitions,
-                  "prompt": hashlib.sha256(system_prompt.encode()).hexdigest()[:8]},
+        metadata={
+            "model": args.model,
+            "max_model_calls": MAX_MODEL_CALLS,
+            "repetitions": repetitions,
+            "prompt": hashlib.sha256(system_prompt.encode()).hexdigest()[:8],
+        },
         num_repetitions=repetitions,  # one experiment, each example run N times
         max_concurrency=0,  # one case at a time: free tiers limit requests per minute
     )
     rows = [row for row in results if row["run"].outputs]  # a crashed case has no outputs: its trace shows why
-    scores = [(row["example"].metadata["case"],
-               score_case(row["example"].inputs, row["run"].outputs, row["example"].outputs, CATALOGUE))
-              for row in rows]
+    scores = [
+        (
+            row["example"].metadata["case"],
+            score_case(row["example"].inputs, row["run"].outputs, row["example"].outputs, CATALOGUE),
+        )
+        for row in rows
+    ]
     summary = summarize([s for _, s in scores])
     print(f"\nexperiment {results.experiment_name}: {len(rows)} runs scored, open it in LangSmith for the traces")
     for key, value in summary.items():

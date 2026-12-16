@@ -1,6 +1,5 @@
 from orderdesk.domain.email import EmailContext
 
-
 CLASSIFICATION_SYSTEM_PROMPT = """\
 You sort the emails received by the sales team of the company described in <business> below.
 Emails are in French or English.

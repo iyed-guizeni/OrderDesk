@@ -18,27 +18,35 @@ PROFILE = "ACME Robinetterie sells taps and shower systems."
 KNOWN_EMAIL = "contact@bains-and-co.example"
 PRODUCTS = [
     Product(code="PF60375", name="Mitigeur lavabo Profilo", family="Mitigeur lavabo Profilo", finish="chrome"),
-    Product(code="PF60380", name="Mitigeur bain-douche Profilo", family="Mitigeur bain-douche Profilo",
-            finish="chrome"),
+    Product(
+        code="PF60380", name="Mitigeur bain-douche Profilo", family="Mitigeur bain-douche Profilo", finish="chrome"
+    ),
 ]
 CATALOGUE = MemoryCatalogue(PRODUCTS, {KNOWN_EMAIL: Customer(id=1, name="Bains & Co")})
 BODY = "Bonjour,\n2 mitigeurs Profilo chrome pour la salle de bain du chantier.\nMerci"
 
 
 def ambiguous_line() -> ExtractedLine:
-    return ExtractedLine(raw_text="2 mitigeurs Profilo chrome", quantity=2,
-                         product=ProductInfo(kind="named", text="mitigeurs Profilo", variant_text="chrome"))
+    return ExtractedLine(
+        raw_text="2 mitigeurs Profilo chrome",
+        quantity=2,
+        product=ProductInfo(kind="named", text="mitigeurs Profilo", variant_text="chrome"),
+    )
 
 
 def code_line() -> ExtractedLine:
-    return ExtractedLine(raw_text="PF60375 x 1", quantity=1,
-                         product=ProductInfo(kind="named", code_as_written="PF60375"))
+    return ExtractedLine(
+        raw_text="PF60375 x 1", quantity=1, product=ProductInfo(kind="named", code_as_written="PF60375")
+    )
 
 
 def make_state(*lines: ExtractedLine, sender: str = KNOWN_EMAIL) -> WorkflowState:
     order = ExtractedOrder(lines=list(lines))
-    return WorkflowState(email=make_email(sender=sender, body=BODY), extracted_order=order,
-                         resolved_order=resolve_order(order, sender, CATALOGUE, CATALOGUE, CATALOGUE))
+    return WorkflowState(
+        email=make_email(sender=sender, body=BODY),
+        extracted_order=order,
+        resolved_order=resolve_order(order, sender, CATALOGUE, CATALOGUE, CATALOGUE),
+    )
 
 
 def choice(code: str) -> CandidateChoice:
@@ -94,8 +102,10 @@ def test_only_ambiguous_lines_reach_the_llm_and_others_are_kept() -> None:
     order = run(llm, make_state(code_line(), ambiguous_line()))
 
     assert len(llm.calls) == 1
-    assert [(line.method, line.product.code) for line in order.lines] == [("exact_code", "PF60375"),
-                                                                          ("llm_choice", "PF60380")]
+    assert [(line.method, line.product.code) for line in order.lines] == [
+        ("exact_code", "PF60375"),
+        ("llm_choice", "PF60380"),
+    ]
 
 
 def test_no_valid_answer_fails_clearly() -> None:
@@ -118,8 +128,10 @@ def test_user_prompt_lists_each_candidate_on_its_own_line_without_scores() -> No
     prompt = build_user_prompt(state.email, ambiguous_line(), resolution.candidates)
 
     candidate_lines = prompt.split("<candidates>\n")[1].split("\n</candidates>")[0].splitlines()
-    assert sorted(candidate_lines) == ["PF60375 | Mitigeur lavabo Profilo | chrome",
-                                       "PF60380 | Mitigeur bain-douche Profilo | chrome"]
+    assert sorted(candidate_lines) == [
+        "PF60375 | Mitigeur lavabo Profilo | chrome",
+        "PF60380 | Mitigeur bain-douche Profilo | chrome",
+    ]
 
 
 def test_user_prompt_gives_the_line_and_the_email_but_not_the_sender() -> None:

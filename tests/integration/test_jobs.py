@@ -1,5 +1,3 @@
-
-
 from datetime import timedelta
 
 import psycopg
@@ -28,9 +26,7 @@ def ingest_all(conn: psycopg.Connection, storage: LocalStorage, tenant_id: int =
 
 
 def job_rows(conn: psycopg.Connection, tenant_id: int = TEST_TENANT) -> list[tuple[str, int]]:
-    return conn.execute(
-        "SELECT status, attempts FROM jobs WHERE tenant_id = %s ORDER BY id", (tenant_id,)
-    ).fetchall()
+    return conn.execute("SELECT status, attempts FROM jobs WHERE tenant_id = %s ORDER BY id", (tenant_id,)).fetchall()
 
 
 def make_retries_available_now(conn: psycopg.Connection) -> None:
@@ -39,6 +35,7 @@ def make_retries_available_now(conn: psycopg.Connection) -> None:
 
 
 # ---------- basics ----------
+
 
 def test_enqueue_twice_creates_one_job(conn: psycopg.Connection, storage: LocalStorage) -> None:
     result = ingest_email(conn, storage, TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))
@@ -61,9 +58,7 @@ def test_claim_takes_oldest_job_and_marks_it_running(conn: psycopg.Connection, s
     assert row == ("running", "worker-A")
 
 
-def test_two_workers_never_get_the_same_job(
-    conn: psycopg.Connection, storage: LocalStorage, database_url: str
-) -> None:
+def test_two_workers_never_get_the_same_job(conn: psycopg.Connection, storage: LocalStorage, database_url: str) -> None:
     ingest_all(conn, storage)
 
     with connect(database_url) as other_conn:
@@ -88,6 +83,7 @@ def test_worker_processes_every_job(conn: psycopg.Connection, storage: LocalStor
 
 # ---------- failures, retries and crashes ----------
 
+
 def test_failed_job_waits_before_retry(conn: psycopg.Connection, storage: LocalStorage) -> None:
     ingest_email(conn, storage, TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))
 
@@ -97,11 +93,9 @@ def test_failed_job_waits_before_retry(conn: psycopg.Connection, storage: LocalS
     handlers = {**HANDLERS, "process_email": always_fails}
     assert run_one(conn, "worker-A", handlers, ONLY_TEST)
 
-    assert job_rows(conn) == [("pending", 1)]                          # back in the queue...
-    assert claim(conn, "worker-A", tenant_ids=ONLY_TEST) is None       # ...but not before its delay
-    delay = conn.execute(
-        "SELECT available_at - now() FROM jobs WHERE tenant_id = %s", (TEST_TENANT,)
-    ).fetchone()
+    assert job_rows(conn) == [("pending", 1)]  # back in the queue...
+    assert claim(conn, "worker-A", tenant_ids=ONLY_TEST) is None  # ...but not before its delay
+    delay = conn.execute("SELECT available_at - now() FROM jobs WHERE tenant_id = %s", (TEST_TENANT,)).fetchone()
     assert delay is not None and timedelta(seconds=25) < delay[0] <= timedelta(seconds=30)
 
 
@@ -151,8 +145,9 @@ def test_running_job_of_live_worker_is_not_taken(conn: psycopg.Connection, stora
 
 # ---------- fairness between companies ----------
 
+
 def test_companies_take_turns(conn: psycopg.Connection, storage: LocalStorage) -> None:
-    ingest_all(conn, storage, TEST_TENANT)                                    # company 999: 3 jobs first
+    ingest_all(conn, storage, TEST_TENANT)  # company 999: 3 jobs first
     ingest_email(conn, storage, OTHER_TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))  # 998: 1 job
 
     first = claim(conn, "worker-A", tenant_ids=TEST_TENANTS)
@@ -164,7 +159,7 @@ def test_companies_take_turns(conn: psycopg.Connection, storage: LocalStorage) -
 
 
 def test_single_worker_alternates_between_companies(conn: psycopg.Connection, storage: LocalStorage) -> None:
-    ingest_all(conn, storage, TEST_TENANT)                                    # company 999: 3 jobs first
+    ingest_all(conn, storage, TEST_TENANT)  # company 999: 3 jobs first
     ingest_email(conn, storage, OTHER_TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))  # 998: 1 job
     served: list[int] = []
 

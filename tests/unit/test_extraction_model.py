@@ -25,11 +25,22 @@ def test_the_model_still_sees_a_plain_date_field() -> None:
 
 def test_the_word_none_written_by_the_model_is_no_value() -> None:
     """Some models write "None" for an empty PO: grounding then flagged po_not_in_source 'None'."""
-    order = ExtractedOrder.model_validate({
-        "po_number": "None",
-        "lines": [{"raw_text": "2 mitigeurs", "product": {"kind": "named", "text": "mitigeurs", "code_as_written": "null",
-                                                          "variant_text": " N/A "}}],
-    })
+    order = ExtractedOrder.model_validate(
+        {
+            "po_number": "None",
+            "lines": [
+                {
+                    "raw_text": "2 mitigeurs",
+                    "product": {
+                        "kind": "named",
+                        "text": "mitigeurs",
+                        "code_as_written": "null",
+                        "variant_text": " N/A ",
+                    },
+                }
+            ],
+        }
+    )
 
     assert order.po_number is None
     assert (order.lines[0].product.code_as_written, order.lines[0].product.variant_text) == (None, None)
