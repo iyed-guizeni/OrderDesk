@@ -150,7 +150,8 @@ activemq-data/
 *.sage.py
 data/
 # Environments
-.github
+.github/copilot-instructions.md
+.github/instructions/
 .env
 .envrc
 .venv
