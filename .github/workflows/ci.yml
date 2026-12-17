@@ -1,0 +1,39 @@
+# CI: checks every push and pull request. A red ❌ means "don't merge yet".
+name: CI
+
+# WHEN it runs.
+on:
+  push:            # every push, on any branch
+  pull_request:    # every pull request (and every new push to it)
+
+# What the workflow may do with your repository: only read it. A good default, in case a step is ever compromised.
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ruff)        # shown in the Actions tab
+    runs-on: ubuntu-latest   # a fresh, empty Linux machine, thrown away after the job
+    steps:
+      # 1. Copy the repository's code onto the machine (without it, the folder is empty).
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # 2. Install the Python version we use (in quotes: unquoted, YAML would read 3.10 as the number 3.1).
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 3. Install only ruff: linting doesn't need the project's other packages.
+      #    The exact version you have locally, so a new ruff release with new rules can't turn CI red by surprise.
+      - name: Install ruff
+        run: pip install ruff==0.17.6
+
+      # 4. Formatting: --check only reports files that ruff would reformat, it changes nothing.
+      - name: Check formatting
+        run: ruff format --check .
+
+      # 5. Lint rules from pyproject.toml (unused imports, import order, bug patterns...).
+      - name: Check lint rules
+        run: ruff check .
