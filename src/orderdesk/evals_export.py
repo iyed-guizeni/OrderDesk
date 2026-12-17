@@ -1,5 +1,5 @@
 """Turn corrected reviews into candidate end-to-end eval cases (a person curates them into the real set)."""
-import os
+
 import json
 from pathlib import Path
 
