@@ -37,3 +37,55 @@ jobs:
       # 5. Lint rules from pyproject.toml (unused imports, import order, bug patterns...).
       - name: Check lint rules
         run: ruff check .
+
+  python:
+    name: Python tests (Postgres)
+    runs-on: ubuntu-latest
+
+    # A real Postgres for this job only, started by GitHub before the steps, deleted after.
+    # Same image as docker-compose.yml, so CI tests what you run locally (with pgvector).
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: orderdesk
+          POSTGRES_PASSWORD: orderdesk   # throwaway: this database lives only during the job, nothing secret in it
+          POSTGRES_DB: orderdesk
+        ports:
+          - 5432:5432                    # reachable by the steps as localhost:5432
+        # Wait until Postgres accepts connections before running the steps (else: "connection refused").
+        options: >-
+          --health-cmd "pg_isready -U orderdesk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Settings for every step of this job. They replace .env, which is never pushed (it holds your secrets).
+    # No LLM keys: the tests use FakeLLM.
+    env:
+      APP_DATABASE_URL: postgresql://orderdesk:orderdesk@localhost:5432/orderdesk
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # `run: |` = several commands, one per line. A recent pip is needed for --group (reads [dependency-groups]).
+      # -e . installs OrderDesk itself with every package listed in pyproject.toml.
+      - name: Install the project and the dev tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . --group dev
+
+      # All 18 migrations on an EMPTY database: proves a new database (RDS later) can be built from zero.
+      # It also fails loudly if Postgres is unreachable, so the tests below can't be silently skipped.
+      - name: Apply the migrations
+        run: python scripts/migrate.py
+
+      # Unit + integration tests. The Odoo contract tests need an Odoo container: a later job.
+      - name: Run the tests
+        run: pytest -m "not odoo"
