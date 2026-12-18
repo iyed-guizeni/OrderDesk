@@ -227,3 +227,7 @@ __marimo__/
 frontend/node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo
+
+# Python lock file updates (see constraints.txt)
+.venv-lock/
+constraints.new.txt

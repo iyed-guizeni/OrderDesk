@@ -26,9 +26,10 @@ jobs:
           python-version: "3.12"
 
       # 3. Install only ruff: linting doesn't need the project's other packages.
-      #    The exact version you have locally, so a new ruff release with new rules can't turn CI red by surprise.
+      #    -c constraints.txt: the exact ruff version written in our lock file, so a new ruff release with new
+      #    rules can't turn CI red by surprise. One place for every version: constraints.txt.
       - name: Install ruff
-        run: pip install ruff==0.17.6
+        run: pip install ruff -c constraints.txt
 
       # 4. Formatting: --check only reports files that ruff would reformat, it changes nothing.
       - name: Check formatting
@@ -68,17 +69,24 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
+      # cache: pip keeps pip's downloads between runs. The cache key is built from the files below:
+      # same constraints.txt and pyproject.toml -> the packages come from the cache instead of the internet.
       - name: Install Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            constraints.txt
+            pyproject.toml
 
       # `run: |` = several commands, one per line. A recent pip is needed for --group (reads [dependency-groups]).
       # -e . installs OrderDesk itself with every package listed in pyproject.toml.
+      # -c constraints.txt: but at EXACTLY the versions of our lock file (like npm ci does with package-lock.json).
       - name: Install the project and the dev tools
         run: |
           python -m pip install --upgrade pip
-          pip install -e . --group dev
+          pip install -e . --group dev -c constraints.txt
 
       # All 18 migrations on an EMPTY database: proves a new database (RDS later) can be built from zero.
       # It also fails loudly if Postgres is unreachable, so the tests below can't be silently skipped.
