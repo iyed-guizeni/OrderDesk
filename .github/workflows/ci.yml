@@ -60,7 +60,6 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
-    # Settings for every step of this job. They replace .env, which is never pushed (it holds your secrets).
     # No LLM keys: the tests use FakeLLM.
     env:
       APP_DATABASE_URL: postgresql://orderdesk:orderdesk@localhost:5432/orderdesk
@@ -89,3 +88,41 @@ jobs:
       # Unit + integration tests. The Odoo contract tests need an Odoo container: a later job.
       - name: Run the tests
         run: pytest -m "not odoo"
+
+  frontend:
+    name: Frontend (typecheck, tests, build)
+    runs-on: ubuntu-latest
+
+    # Every `run:` of this job starts inside frontend/ (like typing `cd frontend` before each command).
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # Node 22, like your machine (Vite 8 needs 20.19+ or 22.12+).
+      # cache: npm keeps npm's download folder between runs. The cache key is the lock file:
+      # same package-lock.json -> the packages come from the cache instead of the internet.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json   # paths in `with:` start at the repo root
+
+      # npm ci, not npm install: installs EXACTLY the versions written in package-lock.json, and fails
+      # if package.json and the lock file disagree. npm install could pick newer versions and rewrite the lock.
+      - name: Install the packages
+        run: npm ci
+
+      - name: Typecheck (TypeScript strict)
+        run: npm run typecheck
+
+      - name: Unit tests (Vitest)
+        run: npm test
+
+      # The production build: what will be uploaded to S3 in phase 5.
+      - name: Build
+        run: npm run build
