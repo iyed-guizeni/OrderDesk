@@ -1,0 +1,32 @@
+# Findings of gitleaks that were reviewed by a person. Format: commit:file:rule:line.
+# Only these exact past findings are ignored: any NEW secret in a new commit still fails CI.
+
+# False positive: a fake storage path in a unit test (tenants/...), not a secret.
+0e154878c57c9f4c1717f48b491ee792edfe3398:tests/unit/test_classify_node.py:generic-api-key:13
+0e897b7586ed273655bad0d178c889922aa3cd09:tests/unit/test_classify_node.py:generic-api-key:13
+1c6aed80705f6de664f1197fec3c9d34089898f9:tests/unit/test_classify_node.py:generic-api-key:13
+1cdca62520de36793779b069cad4446933de8870:tests/unit/test_classify_node.py:generic-api-key:13
+22e756f115371f9f7f643db734a7bfe0f8dd00ee:tests/unit/test_classify_node.py:generic-api-key:13
+2743fd3af1b54d3ee34dbe36674069ee375fb5df:tests/unit/test_classify_node.py:generic-api-key:11
+2df59aae19c1a9d3d98a38cfee6870d9420fd33f:tests/unit/test_classify_node.py:generic-api-key:13
+372fd64801097031154246a39bbae8cb07be994c:tests/unit/test_classify_node.py:generic-api-key:11
+540e59ecc5c6d418170cf0689d82b86129ffd540:tests/unit/test_classify_node.py:generic-api-key:13
+6a0c90d6d51c5eb497e0e6107bcea5089c2afc7c:tests/unit/test_classify_node.py:generic-api-key:13
+7605e2981a06e12dfeff9a71f57beb4ae2da51e7:tests/unit/test_classify_node.py:generic-api-key:11
+8dd53756276b68587dde971ceb2bf70d7c8563e1:tests/unit/test_classify_node.py:generic-api-key:13
+944f040bd06ddea1b5d0bc07bd48c9cf26d477df:tests/unit/test_classify_node.py:generic-api-key:13
+9ae4283fc3ba917221c565ed51a848a18bc3812a:tests/unit/test_classify_node.py:generic-api-key:13
+a3fac6cb030e91ff27f0b5b5783b44440a5caf64:tests/unit/test_classify_node.py:generic-api-key:11
+d4d01448c971bfd276992d12ffa295858e5f7c41:tests/unit/test_classify_node.py:generic-api-key:13
+d8d7bc45fcd81d142544b53e9cc1bd57df82f0bc:tests/unit/test_classify_node.py:generic-api-key:11
+d97c124d60ed8f26676fc179947ca4c6a550e7dc:tests/unit/test_classify_node.py:generic-api-key:11
+dae28614d4185dfb2261f181ccf544bb19ec10f6:tests/unit/test_classify_node.py:generic-api-key:13
+e96fcd47d084f8fe2d12e2cf44a19b5169d4b833:tests/unit/test_classify_node.py:generic-api-key:13
+ed549497922294338030a1a39e9594befdc7d8a3:tests/unit/test_classify_node.py:generic-api-key:13
+f7caa0536963d701f07dbb20962859340be5e84c:tests/unit/test_classify_node.py:generic-api-key:13
+fa74246c5764264ee9d01d82cb8622753a8024cb:tests/unit/test_classify_node.py:generic-api-key:13
+
+# REAL: the local Docker Odoo's API key was committed in .env.example (file deleted later, still in history).
+# Only valid on the local Odoo (localhost:8069, synthetic data). It must be revoked in Odoo and replaced in .env.
+0e154878c57c9f4c1717f48b491ee792edfe3398:.env.example:generic-api-key:6
+b9d218c5b9106802d9901765742521d6d127a6a0:.env.example:generic-api-key:6
