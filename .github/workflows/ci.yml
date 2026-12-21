@@ -10,9 +10,17 @@ on:
 permissions:
   contents: read
 
+# One run at a time per branch (or pull request): a new push cancels the run still checking the previous push,
+# whose result nobody needs any more. Saves minutes and gives the answer for the latest code sooner.
+# github.workflow = "CI", github.ref = the branch, e.g. refs/heads/main: one group per workflow and branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Lint (ruff)        # shown in the Actions tab
+    timeout-minutes: 5   # usually < 1 min; the default limit is 6 hours (a stuck job burns minutes)
     runs-on: ubuntu-latest   # a fresh, empty Linux machine, thrown away after the job
     steps:
       # 1. Copy the repository's code onto the machine (without it, the folder is empty).
@@ -41,6 +49,7 @@ jobs:
 
   python:
     name: Python tests (Postgres)
+    timeout-minutes: 15   # usually ~3 min; the default limit is 6 hours (a stuck job burns minutes)
     runs-on: ubuntu-latest
 
     # A real Postgres for this job only, started by GitHub before the steps, deleted after.
@@ -99,6 +108,7 @@ jobs:
 
   frontend:
     name: Frontend (typecheck, tests, build)
+    timeout-minutes: 10   # usually ~1 min; the default limit is 6 hours (a stuck job burns minutes)
     runs-on: ubuntu-latest
 
     # Every `run:` of this job starts inside frontend/ (like typing `cd frontend` before each command).
@@ -137,6 +147,7 @@ jobs:
 
   security:
     name: Security (secrets, vulnerable packages)
+    timeout-minutes: 10   # usually ~2 min; the default limit is 6 hours (a stuck job burns minutes)
     runs-on: ubuntu-latest
     env:
       GITLEAKS_VERSION: "8.30.1"
