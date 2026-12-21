@@ -134,3 +134,45 @@ jobs:
       # The production build: what will be uploaded to S3 in phase 5.
       - name: Build
         run: npm run build
+
+  security:
+    name: Security (secrets, vulnerable packages)
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+    steps:
+      # fetch-depth: 0 = the WHOLE git history, not only the last commit: a secret deleted later is still in history.
+      - name: Get the code (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 1. Secrets: gitleaks reads every commit. Findings already reviewed by a person are listed in .gitleaksignore;
+      #    any NEW secret fails the job. --redact: the log never shows a secret's value.
+      #    Downloaded from the official release, and its checksum verified (the file wasn't altered on the way).
+      - name: Scan the git history for secrets (gitleaks)
+        run: |
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSfL -o "$file" "$base/$file"
+          curl -sSfL -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $file\$" checksums.txt | sha256sum --check
+          tar -xzf "$file" gitleaks
+          ./gitleaks git . --redact --no-banner
+
+      # 2. Python packages: compares the exact versions of constraints.txt with the public vulnerability database.
+      #    --no-deps --disable-pip: constraints.txt already lists every package, nothing to resolve.
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python packages for known vulnerabilities (pip-audit)
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r constraints.txt --no-deps --disable-pip
+
+      # 3. Frontend packages: npm reads package-lock.json (no install needed). Fails on high or critical issues.
+      - name: Check frontend packages for known vulnerabilities (npm audit)
+        working-directory: frontend
+        run: npm audit --audit-level=high
