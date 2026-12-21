@@ -1,5 +1,7 @@
+import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import psycopg
 import pytest
@@ -8,6 +10,17 @@ from orderdesk.config import load_settings
 from orderdesk.db.connection import connect
 from orderdesk.storage import LocalStorage
 from tests.integration.helpers import TEST_TENANTS
+
+# GitHub Actions (and most CI services) set CI=true. There, a missing database is a broken setup, not a reason to
+# skip: a skipped test is reported green, so half the suite could silently stop running.
+IN_CI = os.environ.get("CI", "").lower() == "true"
+
+
+def _database_missing(reason: str) -> NoReturn:
+    """Locally: skip (Docker may simply be off). In CI: fail, so the job turns red."""
+    if IN_CI:
+        pytest.fail(f"{reason} (in CI the database must be there: integration tests may not be skipped)")
+    pytest.skip(reason)
 
 
 def _clean(connection: psycopg.Connection) -> None:
@@ -36,7 +49,7 @@ def database_url() -> str:
     try:
         return load_settings().database_url
     except RuntimeError as error:
-        pytest.skip(f"database not configured: {error}")
+        _database_missing(f"database not configured: {error}")
 
 
 @pytest.fixture
@@ -44,7 +57,7 @@ def conn(database_url: str) -> Iterator[psycopg.Connection]:
     try:
         connection = connect(database_url)
     except psycopg.OperationalError as error:
-        pytest.skip(f"database not available: {error}")
+        _database_missing(f"database not available: {error}")
     _clean(connection)
     yield connection
     _clean(connection)
