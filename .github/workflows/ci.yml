@@ -125,7 +125,7 @@ jobs:
       # cache: npm keeps npm's download folder between runs. The cache key is the lock file:
       # same package-lock.json -> the packages come from the cache instead of the internet.
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
