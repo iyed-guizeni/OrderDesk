@@ -1,0 +1,29 @@
+# Dependabot: GitHub's bot that opens pull requests when our pinned versions get old. Nothing changes until a person
+# merges the PR, and CI checks every one of them. Security fixes come as soon as they are known, not weekly.
+# Python (constraints.txt) is updated by hand, once a month: see the header of constraints.txt.
+version: 2
+
+updates:
+  # The actions used in .github/workflows/ (actions/checkout@v4, setup-python@v5, setup-node@v4).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci              # PR titles like "ci: bump actions/checkout from 4 to 5"
+
+  # The frontend packages (frontend/package.json and package-lock.json).
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+    groups:
+      # Small updates (1.2.3 -> 1.2.4 or 1.3.0) arrive together in ONE pull request per week.
+      # Major updates (8.x -> 9.0, may break things) keep one pull request each, to review them one by one.
+      frontend-minor-and-patch:
+        update-types: [minor, patch]
