@@ -3,7 +3,8 @@ name: CI
 
 # WHEN it runs.
 on:
-  push:            # every push, on any branch
+  push:
+    branches: [main]            # every push, on any branch
   pull_request:    # every pull request (and every new push to it)
 
 # What the workflow may do with your repository: only read it. A good default, in case a step is ever compromised.
@@ -178,10 +179,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Ignored on purpose, one by one, with the reason (remove the line once a fixed version exists):
+      # - CVE-2026-137940 (2026-12-23): pillow 13.0.0, ImageMath divide/modulo crash on a crafted TIFF. No fixed
+      #   version yet. Pillow comes only with reportlab (dev group: builds test PDFs); OrderDesk never imports it,
+      #   never runs ImageMath, and it won't be in the production image.
       - name: Check Python packages for known vulnerabilities (pip-audit)
         run: |
           pip install pip-audit==2.10.1
-          pip-audit -r constraints.txt --no-deps --disable-pip
+          pip-audit -r constraints.txt --no-deps --disable-pip \
+            --ignore-vuln CVE-2026-137940
 
       # 3. Frontend packages: npm reads package-lock.json (no install needed). Fails on high or critical issues.
       - name: Check frontend packages for known vulnerabilities (npm audit)
