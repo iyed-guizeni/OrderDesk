@@ -30,7 +30,7 @@ jobs:
 
       # 2. Install the Python version we use (in quotes: unquoted, YAML would read 3.10 as the number 3.1).
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -82,7 +82,7 @@ jobs:
       # cache: pip keeps pip's downloads between runs. The cache key is built from the files below:
       # same constraints.txt and pyproject.toml -> the packages come from the cache instead of the internet.
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -175,7 +175,7 @@ jobs:
       # 2. Python packages: compares the exact versions of constraints.txt with the public vulnerability database.
       #    --no-deps --disable-pip: constraints.txt already lists every package, nothing to resolve.
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
