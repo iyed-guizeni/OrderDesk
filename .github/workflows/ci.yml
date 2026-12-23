@@ -3,7 +3,8 @@ name: CI
 
 # WHEN it runs.
 on:
-  push:            # every push, on any branch
+  push:
+    branches: [main]            # every push, on any branch
   pull_request:    # every pull request (and every new push to it)
 
 # What the workflow may do with your repository: only read it. A good default, in case a step is ever compromised.
