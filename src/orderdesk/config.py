@@ -20,6 +20,11 @@ class Settings:
     turnstile_secret: str | None = None  # None: captcha off (local dev only; production must set it)
     turnstile_site_key: str | None = None  # public: the page needs it to show the widget
     ip_hash_secret: str | None = None  # None: a random one per process (counts reset on restart)
+    # product page (public, shown to every visitor). None: that link or line is not shown.
+    contact_linkedin_url: str | None = None  # the "Adapt it to your business" button
+    source_code_url: str | None = None  # "For engineers: the code" link
+    publisher_name: str | None = None  # legal notice: who publishes the site
+    hosting_provider: str | None = None  # legal notice: who hosts it
 
 
 def load_settings() -> Settings:
@@ -49,7 +54,21 @@ def load_settings() -> Settings:
         turnstile_secret=turnstile_secret,
         turnstile_site_key=turnstile_site_key,
         ip_hash_secret=os.environ.get("IP_HASH_SECRET") or None,
+        contact_linkedin_url=_https_url_env("CONTACT_LINKEDIN_URL"),
+        source_code_url=_https_url_env("SOURCE_CODE_URL"),
+        publisher_name=os.environ.get("PUBLISHER_NAME", "").strip() or None,
+        hosting_provider=os.environ.get("HOSTING_PROVIDER", "").strip() or None,
     )
+
+
+def _https_url_env(name: str) -> str | None:
+    """An optional link shown on the public page: https only, so a wrong value can never become javascript: or http:."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    if not value.startswith("https://") or any(char.isspace() for char in value):
+        raise RuntimeError(f"{name} must be an https:// URL")
+    return value
 
 
 def _int_env(name: str, default: int) -> int:

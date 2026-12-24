@@ -5,7 +5,16 @@ export type Sandbox = { id: number; pack: string; mailbox: string; expires_at: s
 export type Language = "fr" | "en";
 export type Sample = { key: string; language: Language; sender_name: string; sender: string; subject: string; body: string };
 export type Customer = { email: string; name: string };
-export type PublicConfig = { turnstile_site_key: string | null; max_subject_chars: number; max_email_chars: number };
+export type PublicConfig = {
+  turnstile_site_key: string | null;
+  max_subject_chars: number;
+  max_email_chars: number;
+  // product page: set by the server's configuration; null hides that link or line
+  contact_linkedin_url: string | null;
+  source_code_url: string | null;
+  publisher_name: string | null;
+  hosting_provider: string | null;
+};
 
 export type Role = "sales_assistant" | "sales_manager";
 export type PersonaKey = "lea" | "marc";
