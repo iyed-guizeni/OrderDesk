@@ -1,88 +1,106 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "../api/client";
 import type { PublicConfig, Sandbox } from "../api/types";
 import { useTurnstile } from "../hooks/useTurnstile";
+import { HeroDemo } from "./HeroDemo";
 import { Privacy } from "./Privacy";
+import { RouteShowcase } from "./RouteShowcase";
 
-// The product page. Only true claims: what the product does today, no invented figures, clients or testimonials.
+// The home page, told as a story. Only true claims: what the product does today, no invented figures or clients.
 // Links and the legal notice come from /api/config (server configuration): a missing value hides its link or line.
 
-type Kind = "code" | "llm" | "agent" | "you" | "erp";
-
-/** The path of one order email, in the live graph's colours. */
-const FLOW: { label: string; kind: Kind; kindText: string }[] = [
-  { label: "Order email", kind: "code", kindText: "email, PDF, Excel" },
-  { label: "Read the order", kind: "llm", kindText: "AI" },
-  { label: "Find the products", kind: "agent", kindText: "code + agent" },
-  { label: "Your approval", kind: "you", kindText: "your team" },
-  { label: "Draft quotation", kind: "erp", kindText: "your ERP" },
+/** The story, one sentence per scroll step: a claim, then its detail in a quieter tone. */
+const STORY: [string, string][] = [
+  ["Every morning, orders arrive by email.", "A PDF from one client, a spreadsheet from another, “the same as last time” from a third."],
+  ["Someone retypes them, line by line.", "Looking up codes, finishes and past orders before the client calls back."],
+  ["OrderDesk does the reading.", "AI reads the email. Code checks every product and price against your ERP."],
+  ["Your team keeps the last word.", "Nothing reaches the ERP until someone approves it, and only as a draft."],
+  ["The quotation is ready, and so is the reply.", "A draft in your ERP and an answer in the client's language."],
 ];
 
-const PROBLEMS = [
-  "Orders arrive as free text, PDF purchase orders and spreadsheets, in French and English.",
-  "Sales assistants retype every line into the ERP, and look up what “the same as last time” meant.",
-  "Changes and cancellations come by email too, and must be matched to the right order.",
+const TRUST: [string, string][] = [
+  ["Approval limits", "per role, and a second person above a threshold."],
+  ["An audit trail", "of every approval, change and refusal."],
+  ["Your ERP", "Odoo today, other systems through an adapter."],
 ];
 
-const FEATURES: { title: string; text: string }[] = [
-  {
-    title: "Reads every format",
-    text: "Email body, PDF purchase orders and Excel or CSV files, in French and English. It records what the client wrote, line by line.",
-  },
-  {
-    title: "Finds the right products",
-    text: "Product codes, names, finishes and “same as last time”: code searches your catalogue first, an AI agent with read-only access looks into the client's past orders when needed.",
-  },
-  {
-    title: "Handles changes and cancellations",
-    text: "Finds the order the client means, reads what changes, and updates or cancels the draft after approval. Confirmed orders go to a colleague.",
-  },
-  {
-    title: "Drafts the reply",
-    text: "Confirmation, priced quote, change or refusal, in the client's language. Prices and codes are written by code from your ERP, never by the AI.",
-  },
-  {
-    title: "Sorts everything else",
-    text: "After-sales issues, invoices and unclear emails get a short internal note for the right team and an acknowledgement to the client.",
-  },
-  {
-    title: "Learns your clients' words",
-    text: "Once a person approves that “mitigeur noir” means a given product, the next email resolves it directly.",
-  },
-];
+/** Lights the story sentence closest to the middle of the screen (checked once per frame while scrolling). */
+function useActiveLine() {
+  const lines = useRef<(HTMLParagraphElement | null)[]>([]);
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    let frame = 0;
+    function update() {
+      frame = 0;
+      const middle = window.innerHeight / 2;
+      let best = 0;
+      let bestDistance = Infinity;
+      lines.current.forEach((line, index) => {
+        if (!line) return;
+        const box = line.getBoundingClientRect();
+        const distance = Math.abs(box.top + box.height / 2 - middle);
+        if (distance < bestDistance) [best, bestDistance] = [index, distance];
+      });
+      setActive(best);
+    }
+    function schedule() {
+      if (!frame) frame = window.requestAnimationFrame(update);
+    }
+    update();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.cancelAnimationFrame(frame);
+    };
+  }, []);
+  return { lines, active };
+}
 
-const STEPS: { title: string; text: string }[] = [
-  { title: "An order email arrives", text: "From the mailbox, with or without attachments." },
-  { title: "The AI reads it", text: "Is it an order, a change, a quote request? Which lines, which quantities?" },
-  { title: "Code checks it", text: "Products, prices and the client's history come from your ERP." },
-  { title: "A person approves", text: "Edit quantities, remove lines, approve or reject. Nothing is written before." },
-  { title: "The draft is in your ERP", text: "A draft quotation, never a confirmed order, plus a reply ready to send." },
-];
+/** A section that rises into place the first time it scrolls into view (CSS does nothing when motion is reduced). */
+function Reveal({ className, label, children }: { className: string; label?: string; children: React.ReactNode }) {
+  const element = useRef<HTMLElement>(null);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const target = element.current;
+    if (!target || typeof IntersectionObserver === "undefined") {
+      setShown(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShown(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.12, rootMargin: "0px 0px -8% 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <section ref={element} className={`${className} reveal${shown ? " in" : ""}`} aria-label={label}>
+      {children}
+    </section>
+  );
+}
 
-const TRUST = [
-  "Nothing reaches your ERP without a person's approval, and only as a draft quotation.",
-  "Approval limits per role, and four-eyes approval above a threshold.",
-  "Every approval, change and refusal is recorded in an audit trail.",
-  "The AI proposes, code verifies: product codes and prices always come from your ERP.",
-  "Each company's data is isolated, down to the database.",
-  "Works with Odoo; other ERPs connect through an adapter.",
-];
-
-const ADAPT = [
-  "Your ERP: Odoo today, or another system through an adapter.",
-  "Your catalogue, your clients and their order history.",
-  "Your rules: who approves what, and up to which amount.",
-  "Your teams and the tone of your replies.",
-];
-
-/** The product page with "Try the demo": no account, a private sandbox bound to this browser for 24 hours (ADR 36). */
+/** The home page with "Try the live demo": no account, a private sandbox bound to this browser for 24 hours (ADR 36). */
 export function Landing({ config, onReady }: { config: PublicConfig; onReady: (sandbox: Sandbox) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const captcha = useTurnstile(config.turnstile_site_key);
   const waitingForCaptcha = captcha.needed && captcha.token === null;
   const contact = config.contact_linkedin_url;
+  const story = useActiveLine();
+
+  useEffect(() => {
+    document.body.classList.add("home-page"); // the home page's own white theme (styles.css)
+    return () => document.body.classList.remove("home-page");
+  }, []);
 
   async function start() {
     setBusy(true);
@@ -101,117 +119,83 @@ export function Landing({ config, onReady }: { config: PublicConfig; onReady: (s
     : waitingForCaptcha && !captcha.error
       ? "Checking your browser…"
       : "Try the live demo";
-  const demoButton = (
-    <button className="btn primary big" onClick={start} disabled={busy || waitingForCaptcha}>
-      {demoLabel}
-    </button>
-  );
-  const contactButton = contact && (
-    <a className="btn big" href={contact} target="_blank" rel="noopener noreferrer">
-      Adapt it to your business
-    </a>
+  const buttons = (
+    <div className="cta">
+      <button className="btn primary big" onClick={start} disabled={busy || waitingForCaptcha}>
+        {demoLabel}
+      </button>
+      {contact && (
+        <a className="btn big" href={contact} target="_blank" rel="noopener noreferrer">
+          Contact the founder
+        </a>
+      )}
+    </div>
   );
 
   return (
-    <main className="product">
-      <header className="product-top">
+    <main className="home">
+      <header className="home-top">
         <span className="wordmark">OrderDesk</span>
         {contact && (
           <a href={contact} target="_blank" rel="noopener noreferrer">
-            Contact
+            Contact the founder
           </a>
         )}
       </header>
 
       <section className="hero">
-        <p className="eyebrow">For B2B distributors and wholesalers</p>
         <h1>
           Order emails in.
           <br />
           Draft quotations out.
         </h1>
         <p className="lead">
-          OrderDesk reads the orders your clients send by email, finds the products in your catalogue and prepares a
-          draft quotation in your ERP. AI does the reading, code does the checking, and your team approves before
-          anything is written.
+          OrderDesk reads your clients' order emails and prepares the quotation in your ERP. Your team just approves.
         </p>
-        <div className="cta">
-          {demoButton}
-          {contactButton}
-        </div>
+        {buttons}
         <div ref={captcha.box} className="captcha" />
         {(error ?? captcha.error) && <p className="banner bad">{error ?? captcha.error}</p>}
-        <p className="note">
-          The demo needs no account: you get a private sandbox with a fictional company for 24 hours. You play the
-          client, then approve as the company.
+        <HeroDemo />
+      </section>
+
+      <section className="story" aria-label="The problem OrderDesk solves">
+        {STORY.map(([claim, rest], index) => (
+          <p
+            key={claim}
+            ref={(element) => {
+              story.lines.current[index] = element;
+            }}
+            className={index === story.active ? "on" : undefined}
+          >
+            <span className="claim">{claim}</span> <span>{rest}</span>
+          </p>
+        ))}
+      </section>
+
+      <Reveal className="route-section" label="How each email is handled">
+        <h2>Every email takes its own route.</h2>
+        <p className="route-intro">
+          Orders, price requests, changes and after-sales questions each follow a fixed path. AI reads, code checks,
+          and a person approves.
         </p>
-        <ol className="flow" aria-label="The path of one order email">
-          {FLOW.map((step) => (
-            <li key={step.label} className={`flow-step ${step.kind}`}>
-              <b>{step.label}</b>
-              <span>{step.kindText}</span>
-            </li>
-          ))}
-        </ol>
-      </section>
+        <RouteShowcase />
+      </Reveal>
 
-      <section className="band">
-        <h2>Orders still arrive by email</h2>
-        <ul className="problems">
-          {PROBLEMS.map((problem) => (
-            <li key={problem}>{problem}</li>
-          ))}
-        </ul>
-      </section>
+      <Reveal className="trust" label="Built for trust">
+        {TRUST.map(([title, text]) => (
+          <p key={title}>
+            <b>{title}</b> {text}
+          </p>
+        ))}
+      </Reveal>
 
-      <section className="band">
-        <h2>What OrderDesk does</h2>
-        <div className="features">
-          {FEATURES.map((feature) => (
-            <article key={feature.title} className="feature">
-              <h3>{feature.title}</h3>
-              <p>{feature.text}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+      <Reveal className="finale">
+        <h2>Play the client. Then approve as the company.</h2>
+        <p>A private sandbox with a fictional distributor. No account, deleted after 24 hours.</p>
+        {buttons}
+      </Reveal>
 
-      <section className="band">
-        <h2>How it works</h2>
-        <ol className="steps">
-          {STEPS.map((step) => (
-            <li key={step.title}>
-              <b>{step.title}</b>
-              <span>{step.text}</span>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section className="band">
-        <h2>Built for trust</h2>
-        <ul className="checks">
-          {TRUST.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="band adapt">
-        <h2>Make it yours</h2>
-        <p>The demo runs a fictional tap and shower distributor. For your company, OrderDesk is adapted to:</p>
-        <ul className="checks">
-          {ADAPT.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-        <div className="cta">
-          {contactButton ?? demoButton}
-          {contactButton && demoButton}
-        </div>
-      </section>
-
-      <footer className="product-foot">
+      <footer className="home-foot">
         <Privacy captcha={captcha.needed} />
         {(config.publisher_name || config.hosting_provider) && (
           <details className="privacy">
