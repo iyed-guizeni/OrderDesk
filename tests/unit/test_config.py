@@ -57,3 +57,37 @@ def test_odoo_settings_name_the_missing_variable_without_its_value(monkeypatch: 
     monkeypatch.setattr("orderdesk.config.load_dotenv", lambda: None)
     with pytest.raises(RuntimeError, match="ODOO_DB"):
         load_odoo_settings()
+
+
+PAGE_LINKS = ["CONTACT_LINKEDIN_URL", "SOURCE_CODE_URL"]
+
+
+def _no_page_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", "postgresql://example")
+    monkeypatch.setattr("orderdesk.config.load_dotenv", lambda: None)
+    for name in [*PAGE_LINKS, "PUBLISHER_NAME", "HOSTING_PROVIDER"]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_product_page_links_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_page_settings(monkeypatch)
+    settings = load_settings()
+    assert (settings.contact_linkedin_url, settings.source_code_url, settings.publisher_name) == (None, None, None)
+
+
+def test_product_page_settings_are_read_and_trimmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_page_settings(monkeypatch)
+    monkeypatch.setenv("CONTACT_LINKEDIN_URL", " https://www.linkedin.com/in/someone ")
+    monkeypatch.setenv("PUBLISHER_NAME", "  A. Person ")
+    settings = load_settings()
+    assert settings.contact_linkedin_url == "https://www.linkedin.com/in/someone"
+    assert settings.publisher_name == "A. Person"
+
+
+@pytest.mark.parametrize("name", PAGE_LINKS)
+@pytest.mark.parametrize("value", ["javascript:alert(1)", "http://example.com", "https://exa mple.com", "example.com"])
+def test_product_page_links_must_be_https(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    _no_page_settings(monkeypatch)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=f"{name} must be an https:// URL"):
+        load_settings()
