@@ -191,7 +191,15 @@ def test_a_new_sandbox_expires_after_24_hours_with_the_pack_data(api: Api) -> No
 def test_the_public_config_needs_no_sandbox(api: Api) -> None:
     response = api.client().get("/api/config")
     assert response.status_code == 200
-    assert response.json() == {"turnstile_site_key": None, "max_subject_chars": 200, "max_email_chars": 5000}
+    assert response.json() == {
+        "turnstile_site_key": None,
+        "max_subject_chars": 200,
+        "max_email_chars": 5000,
+        "contact_linkedin_url": None,  # not configured: the page hides the button
+        "source_code_url": None,
+        "publisher_name": None,
+        "hosting_provider": None,
+    }
 
 
 def test_creating_again_from_the_same_browser_returns_the_same_sandbox(api: Api) -> None:

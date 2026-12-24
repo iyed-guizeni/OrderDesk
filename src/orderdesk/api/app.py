@@ -159,11 +159,17 @@ router = APIRouter(prefix="/api")
 @router.get("/config")
 def config(context: Ctx) -> dict:
     """Public settings the page needs before any sandbox exists. The Turnstile site key is public by design;
-    None means the captcha is off (local development)."""
+    None means the captcha is off (local development). The product page's links and legal notice come from
+    configuration, so no personal detail is written in the code; None hides that link or line."""
+    settings = context.settings
     return {
-        "turnstile_site_key": context.settings.turnstile_site_key,
+        "turnstile_site_key": settings.turnstile_site_key,
         "max_subject_chars": MAX_SUBJECT_CHARS,
         "max_email_chars": MAX_EMAIL_BODY_CHARS,
+        "contact_linkedin_url": settings.contact_linkedin_url,
+        "source_code_url": settings.source_code_url,
+        "publisher_name": settings.publisher_name,
+        "hosting_provider": settings.hosting_provider,
     }
 
 
