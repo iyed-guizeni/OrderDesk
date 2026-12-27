@@ -1,0 +1,34 @@
+# .dockerignore: which files Docker may send into the image build.
+#
+# When you run `docker build .`, Docker first packs the folder (the "build context") and sends it to the
+# builder. Anything sent can end up in the image, and anyone who pulls the image can read it.
+#
+# We use an ALLOWLIST: block everything, then let in only what the image needs.
+# Why not a blocklist ("ignore .env, venv, ...")? Because a blocklist fails open: the day someone adds
+# `secrets.json` or `.env.prod`, it goes into the image silently. An allowlist fails closed: a new file is
+# left out until we decide it belongs.
+#
+# Rules are read top to bottom; a later rule wins over an earlier one. `!` means "let this back in".
+
+# 1. Block everything.
+*
+
+# 2. Let in what the image needs.
+!pyproject.toml
+!constraints.txt
+!src/
+!scripts/
+!frontend/
+!docker/
+
+# 3. Inside what we let in, block again what must not go in.
+#    - node_modules / dist: rebuilt inside the image (npm ci + npm run build), and huge.
+#    - caches: useless in the image, and they would break the layer cache on every run.
+#    - any .env file, wherever it is: secrets come from the Space settings at run time, never from the image.
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*

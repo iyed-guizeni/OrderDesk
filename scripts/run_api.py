@@ -2,10 +2,19 @@
 
 python scripts/run_api.py                  # http://127.0.0.1:8000, docs at /docs
 python scripts/run_api.py --pack ondyna    # sandboxes from another business pack (private demo)
+
+In the container (Hugging Face Space), env vars change three things, with no code change:
+  API_HOST=0.0.0.0     listen for visitors from outside the container (127.0.0.1 = only this machine)
+  API_PORT=7860        the port Hugging Face sends visitors to
+  FRONTEND_DIR=...     also hand out the built page (frontend/dist), since there is no Vite online
+  FORWARDED_ALLOW_IPS  read by uvicorn itself: which proxy may tell us the visitor's IP (X-Forwarded-For).
+                       Default 127.0.0.1 = trust nobody else, so a visitor cannot fake their IP.
 """
 
 import argparse
 import logging
+import os
+from pathlib import Path
 
 import uvicorn
 from langchain_core.tracers.langchain import wait_for_all_tracers
@@ -23,10 +32,13 @@ from orderdesk.workflow.tenant_graph import make_graph_opener
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default=os.environ.get("API_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("API_PORT", "8000")))
+    parser.add_argument("--frontend-dir", type=Path, default=os.environ.get("FRONTEND_DIR") or None)
     parser.add_argument("--pack", choices=sorted(PACKS), default=DEFAULT_PACK, help="pack for new sandboxes")
     args = parser.parse_args()
+    if args.frontend_dir is not None and not (args.frontend_dir / "index.html").is_file():
+        parser.error(f"no index.html in {args.frontend_dir}: run `npm run build` in frontend/ first")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings()  # once, at start-up (ADR 28)
@@ -43,6 +55,7 @@ def main() -> None:
             tracing_client=tracing_client,
             captcha=make_captcha_check(settings.turnstile_secret),
             hash_ip=IpHasher(settings.ip_hash_secret),
+            frontend_dir=args.frontend_dir,
         )
         uvicorn.run(create_app(context), host=args.host, port=args.port)
     finally:
