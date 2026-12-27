@@ -7,11 +7,11 @@
 #   3. run the migrations (create or update the tables)
 #   4. start the worker (processes the email jobs) and the API (the page + /api)
 #
-# If ANY of them stops, everything is stopped and the container exits with an error. Hugging Face then
+# If ANY of them stops, everything is stopped and the container exits with an error. Render then
 # restarts it. That is better than a site that looks alive while its worker is dead behind it.
 #
-# Settings come from env vars set in the Dockerfile (PGDATA, APP_DATABASE_URL, ...) and secrets from the
-# Space's settings. If APP_DATABASE_URL points to another server (a hosted database), steps 1-2 are skipped.
+# Settings come from env vars set in the Dockerfile (PGDATA, APP_DATABASE_URL, ...) and secrets from
+# Render's settings. If APP_DATABASE_URL points to another server (a hosted database), steps 1-2 are skipped.
 
 # -e: stop at the first failing command. -u: an unset variable is an error, not "". -o pipefail: a failure
 # inside a pipe (a | b) counts as a failure.
@@ -27,7 +27,7 @@ stop_all() {
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   wait || true
 }
-# Hugging Face (or `docker stop`) sends SIGTERM to this script when the container must stop: pass it on.
+# Render (or `docker stop`) sends SIGTERM to this script when the container must stop: pass it on.
 trap 'stop_all; exit 0' TERM INT
 
 local_db=false
@@ -42,7 +42,7 @@ if $local_db; then
   fi
 
   # 2. Start Postgres in the background. listen_addresses=127.0.0.1: reachable only from inside the
-  #    container, never from the internet (only port 7860, the API, is published).
+  #    container, never from the internet (only the API's port is published).
   log "starting Postgres"
   postgres -D "$PGDATA" -c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp &
   pids+=($!)
@@ -70,7 +70,7 @@ log "starting the worker"
 python scripts/run_workers.py &
 pids+=($!)
 
-log "starting the API on $API_HOST:$API_PORT"
+log "starting the API on $API_HOST:${API_PORT:-$PORT}"
 python scripts/run_api.py &
 pids+=($!)
 
