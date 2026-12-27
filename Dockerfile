@@ -1,4 +1,4 @@
-# Dockerfile: the recipe for OrderDesk's image (one container on a Hugging Face Space).
+# Dockerfile: the recipe for OrderDesk's image (one container: Render online, or any PC).
 #
 # Two stages:
 #   1. "frontend": a temporary computer with Node. It turns frontend/ (.tsx) into plain files (dist/),
@@ -37,7 +37,7 @@ RUN npm run build
 # ---------------------------------------------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm
 
-# Python: print logs at once (no buffering, so they show in the Space's log tab), no .pyc files written.
+# Python: print logs at once (no buffering, so they show in Render's log tab), no .pyc files written.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -63,8 +63,8 @@ RUN mkdir -p /etc/postgresql-common \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-# Hugging Face runs the container as user id 1000, and Postgres refuses to run as root anyway.
-# So: a normal user "app" (uid 1000) owns everything the app writes.
+# Never run as root (a hole in the app would give root inside the container), and Postgres refuses to run as root
+# anyway. So: a normal user "app" (uid 1000) owns everything the app writes.
 RUN useradd --create-home --uid 1000 app
 
 WORKDIR /app
@@ -87,19 +87,19 @@ COPY docker/ ./docker/
 # The finished page from stage 1. Only dist/: Node and node_modules stay in the thrown-away stage.
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 
-# Settings for the container. These are NOT secrets: LLM keys and other secrets are set in the Space's
+# Settings for the container. These are NOT secrets: LLM keys and other secrets are set in Render's
 # settings and reach the app as env vars at run time; they are never written in this file.
-#   API_HOST / API_PORT / FRONTEND_DIR: read by scripts/run_api.py (step 2).
-#   FORWARDED_ALLOW_IPS: read by uvicorn. The private networks inside Hugging Face are trusted to say the
+#   API_HOST / PORT / FRONTEND_DIR: read by scripts/run_api.py. Render replaces PORT with its own value.
+#   FORWARDED_ALLOW_IPS: read by uvicorn. The private networks of the host's proxies are trusted to say the
 #     visitor's IP (X-Forwarded-For); uvicorn takes the last address added by a proxy outside them, which a
 #     visitor cannot fake. To check after the first deploy (step 6): the per-IP limit must see real IPs.
-#   PGDATA: where the start script creates the database. Inside the container: wiped at each restart
-#     (accepted, see docs/CD_ROADMAP.md). APP_DATABASE_URL points to it; a Space secret can override it
-#     (e.g. a hosted database) with no code change.
+#   PGDATA: where the start script creates the built-in database (PC and CI; wiped at each restart).
+#     APP_DATABASE_URL points to it. Online, Render's settings replace it with the Supabase address, and the
+#     start script then skips the built-in Postgres.
 ENV PYTHONPATH=/app/src \
     PATH=/usr/lib/postgresql/16/bin:$PATH \
     API_HOST=0.0.0.0 \
-    API_PORT=7860 \
+    PORT=7860 \
     FRONTEND_DIR=/app/frontend/dist \
     FORWARDED_ALLOW_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 \
     ERP_BACKEND=demo \
@@ -110,7 +110,7 @@ ENV PYTHONPATH=/app/src \
 # From here on, nothing runs as root.
 USER app
 
-# The port Hugging Face sends visitors to (it reads app_port from the Space's README; 7860 is its default).
+# Documentation only: the port the app listens on by default (PORT). Render sends visitors to its own PORT.
 EXPOSE 7860
 
 # What the container runs when it starts: Postgres → migrations → worker → API (see docker/start.sh).

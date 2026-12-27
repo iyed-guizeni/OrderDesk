@@ -204,11 +204,11 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
-      # 1. The same build Hugging Face will run. If the Dockerfile is broken, we learn it here, not after a merge.
+      # 1. The same build Render will run. If the Dockerfile is broken, we learn it here, not after a merge.
       - name: Build the image
         run: docker build -t orderdesk:ci .
 
-      # 2. Smoke test: start the container like the Space does and ask it "are you alive?".
+      # 2. Smoke test: start the container like Render does and ask it "are you alive?".
       #    Fake LLM keys: the app only needs them to be set to start (no LLM is called here). Never real keys in CI.
       - name: Start the container and check that it answers
         run: |
