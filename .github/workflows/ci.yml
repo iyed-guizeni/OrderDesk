@@ -193,3 +193,49 @@ jobs:
       - name: Check frontend packages for known vulnerabilities (npm audit)
         working-directory: frontend
         run: npm audit --audit-level=high
+
+  docker:
+    name: Docker image (build, start, scan)
+    timeout-minutes: 20   # usually ~5 min (no build cache on a fresh machine); default limit is 6 hours
+    runs-on: ubuntu-latest
+    env:
+      TRIVY_VERSION: "0.77.0"
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # 1. The same build Hugging Face will run. If the Dockerfile is broken, we learn it here, not after a merge.
+      - name: Build the image
+        run: docker build -t orderdesk:ci .
+
+      # 2. Smoke test: start the container like the Space does and ask it "are you alive?".
+      #    Fake LLM keys: the app only needs them to be set to start (no LLM is called here). Never real keys in CI.
+      - name: Start the container and check that it answers
+        run: |
+          docker run -d --name app -p 7860:7860 \
+            -e GOOGLE_API_KEY=fake -e NVIDIA_API_KEY=fake -e OPENROUTER_API_KEY=fake -e APINEX_API_KEY=fake \
+            orderdesk:ci
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:7860/api/health; then break; fi
+            sleep 2
+          done
+          curl -sf http://localhost:7860/api/health          # the API and its database answer
+          curl -sf -o /dev/null http://localhost:7860/        # the page is served
+          curl -sf -o /dev/null http://localhost:7860/api/config
+
+      - name: Show the container's logs (only if a step failed)
+        if: failure()
+        run: docker logs app
+
+      # 3. Known security holes in the image (system packages + Python packages), with Trivy.
+      #    Fails only on HIGH or CRITICAL issues that HAVE a fixed version (--ignore-unfixed): those we can act on
+      #    (rebuild, or bump a version). Downloaded from the official release, its checksum verified (like gitleaks).
+      - name: Scan the image for known vulnerabilities (Trivy)
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -sSfL -o "$file" "$base/$file"
+          curl -sSfL -o checksums.txt "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " $file\$" checksums.txt | sha256sum --check
+          tar -xzf "$file" trivy
+          ./trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 orderdesk:ci

@@ -5,6 +5,7 @@ import secrets
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -200,6 +201,37 @@ def test_the_public_config_needs_no_sandbox(api: Api) -> None:
         "publisher_name": None,
         "hosting_provider": None,
     }
+
+
+def test_health_is_ok_when_the_database_answers(api: Api) -> None:
+    response = api.client().get("/api/health")  # no sandbox needed: the smoke test and keep-alive have none
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_health_is_503_when_the_database_does_not_answer(api: Api) -> None:
+    api.change(database_url="postgresql://nobody@127.0.0.1:1/none")  # port 1: nothing listens there
+    response = api.client().get("/api/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "database unavailable"}  # no error text leaked
+
+
+def test_the_built_page_is_served_next_to_the_api(api: Api, tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<!doctype html><title>OrderDesk</title>", encoding="utf-8")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log('hi')", encoding="utf-8")
+    api.change(frontend_dir=tmp_path)
+    client = api.client()
+
+    page = client.get("/")
+    assert page.status_code == 200 and "<title>OrderDesk</title>" in page.text
+    assert client.get("/assets/app.js").text == "console.log('hi')"
+    assert client.get("/api/health").json() == {"status": "ok"}  # /api still reaches the API, not the files
+    assert client.get("/../pyproject.toml").status_code == 404  # nothing outside the folder
+
+
+def test_without_a_built_page_only_the_api_answers(api: Api) -> None:
+    assert api.client().get("/").status_code == 404  # on a PC, Vite serves the page
 
 
 def test_creating_again_from_the_same_browser_returns_the_same_sandbox(api: Api) -> None:

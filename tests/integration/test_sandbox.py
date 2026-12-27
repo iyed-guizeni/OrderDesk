@@ -8,7 +8,13 @@ from orderdesk.db.demo_erp import PostgresDemoErp
 from orderdesk.db.email_workflows import start
 from orderdesk.intake.service import ingest_email
 from orderdesk.profiles.packs import get_pack
-from orderdesk.services.sandbox import build_sample_eml, create_sandbox, delete_expired_sandboxes, delete_sandbox
+from orderdesk.services.sandbox import (
+    build_sample_eml,
+    clean_up,
+    create_sandbox,
+    delete_expired_sandboxes,
+    delete_sandbox,
+)
 from orderdesk.storage import LocalStorage
 from tests.integration.helpers import OTHER_TEST_TENANT, TEST_TENANT
 
@@ -95,3 +101,19 @@ def test_delete_expired_sandboxes_only_deletes_expired(conn: psycopg.Connection)
     assert PostgresDemoErp(conn, OTHER_TEST_TENANT).product_count() == 16
     assert expired.id == TEST_TENANT
     assert future.id == OTHER_TEST_TENANT
+
+
+def test_clean_up_deletes_expired_sandboxes_and_old_usage_counters(conn: psycopg.Connection) -> None:
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    create_sandbox(conn, get_pack("rivalia"), "Expired", now - timedelta(hours=25), 24, tenant_id=TEST_TENANT)
+    conn.execute(
+        "INSERT INTO usage_counters (day, scope, key, count) VALUES ('2000-01-01', 'llm_calls', 'cleanup-test', 1)"
+    )
+
+    done = clean_up(conn, FakeThreadDeleter(), now)
+
+    assert TEST_TENANT in done.sandboxes
+    assert tenants.get(conn, TEST_TENANT) is None
+    assert done.old_counters >= 1
+    left = conn.execute("SELECT count(*) FROM usage_counters WHERE key = 'cleanup-test'").fetchone()
+    assert left == (0,)
