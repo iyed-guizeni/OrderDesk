@@ -209,6 +209,11 @@ def test_health_is_ok_when_the_database_answers(api: Api) -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_health_names_the_commit_running_when_it_is_known(api: Api) -> None:
+    api.change(version="740d993")  # online: Render's RENDER_GIT_COMMIT; the deploy workflow waits for its commit
+    assert api.client().get("/api/health").json() == {"status": "ok", "version": "740d993"}
+
+
 def test_health_is_503_when_the_database_does_not_answer(api: Api) -> None:
     api.change(database_url="postgresql://nobody@127.0.0.1:1/none")  # port 1: nothing listens there
     response = api.client().get("/api/health")
