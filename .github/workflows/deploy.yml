@@ -1,0 +1,95 @@
+# Deploy (CD): puts `main` online on Render, but only after CI passed on that exact commit.
+#
+#   merge to main → CI (lint, tests, frontend, security, docker) → ok → this workflow:
+#     1. call Render's deploy hook for THAT commit      ("Render, build and run 740d993...")
+#     2. wait until /api/health answers with that commit (the new version is live, not the old one)
+#     3. smoke test: the page and the public config answer
+#   CI red → this workflow does nothing → the demo keeps running the previous version.
+#
+# Needs (repo Settings → Secrets and variables → Actions):
+#   secret   RENDER_DEPLOY_HOOK_URL  Render → service → Settings → Deploy Hook (a password: never in this file)
+#   variable DEMO_URL                e.g. https://orderdesk.onrender.com (public, no trailing slash)
+#
+# Rollback: Actions → Deploy → "Run workflow" → paste the full SHA of an older commit of main.
+#   (Migrations only go forward: an older version runs on the newer tables, which only ever gained columns.)
+name: Deploy
+
+on:
+  # Runs when the CI workflow FINISHES (pass or fail: the job below checks which).
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # The "Run workflow" button, for a rollback or a re-deploy.
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA of main to deploy (40 characters)"
+        required: true
+
+# This workflow never reads the repository: it only calls Render and the demo. So it may do nothing with it.
+permissions: {}
+
+# One deploy at a time, and never cancel one halfway (cancel-in-progress: false): a second merge waits its turn.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Only after a CI run that PASSED on a PUSH to main. `event == 'push'` matters: a pull request from a branch
+    # also named "main" (e.g. from a fork) must never deploy. The button (workflow_dispatch) always may.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45   # Render's free builder is slow (~10–20 min); the default limit is 6 hours
+    # A GitHub "environment": lists every deploy on the repo page, and can require a manual approval
+    # (Settings → Environments → production → Required reviewers) before this job starts.
+    environment:
+      name: production
+      url: ${{ vars.DEMO_URL }}
+    # Values go through env vars, never pasted into the scripts with ${{ }}: a typed-in SHA can then not inject
+    # shell commands, and the hook URL stays out of the logs (GitHub also masks secrets as ***).
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+      DEMO_URL: ${{ vars.DEMO_URL }}
+      HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+    steps:
+      # 1. Fail early and clearly if the settings are missing or the SHA is not a full commit id.
+      - name: Check the settings
+        run: |
+          [[ -n "$HOOK" ]] || { echo "::error::secret RENDER_DEPLOY_HOOK_URL is not set"; exit 1; }
+          [[ "$DEMO_URL" == https://* ]] || { echo "::error::variable DEMO_URL must be https://..."; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the SHA must be a full 40-character commit id (lowercase hex)"; exit 1; }
+          echo "deploying $SHA to $DEMO_URL"
+
+      # 2. Ask Render to deploy exactly this commit (`ref`). 200 = started, 202 = queued behind a running deploy.
+      #    The hook URL already holds "?key=...", so `ref` is added with "&".
+      - name: Start the deploy on Render
+        run: |
+          code=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "$HOOK&ref=$SHA")
+          echo "Render answered HTTP $code"
+          [[ "$code" == 200 || "$code" == 202 ]] || { echo "::error::Render refused the deploy (HTTP $code)"; exit 1; }
+
+      # 3. Wait for the new version. During the build the OLD version keeps answering (with the old commit), and
+      #    Render switches visitors only once the new one passes its own health check. A sleeping free service
+      #    wakes up on the first request (~1 min): hence the long --max-time.
+      - name: Wait until the new version answers
+        run: |
+          for i in $(seq 1 90); do                       # 90 × 20 s = 30 min
+            running=$(curl -s --max-time 90 "$DEMO_URL/api/health" | jq -r '.version // empty' || true)
+            if [[ "$running" == "$SHA" ]]; then echo "live after ~$((i * 20)) s"; exit 0; fi
+            echo "running: ${running:-no answer yet}, waiting for $SHA"
+            sleep 20
+          done
+          echo "::error::the new version never answered: look at the deploy's logs on Render"
+          exit 1
+
+      # 4. Smoke test: the demo works for a visitor, not just "the server is up".
+      - name: Smoke test
+        run: |
+          curl -fsS "$DEMO_URL/api/health" | jq -e '.status == "ok"'     # API + database (Supabase)
+          curl -fsS -o /dev/null "$DEMO_URL/"                            # the page
+          curl -fsS -o /dev/null "$DEMO_URL/api/config"                  # public settings
+          echo "### Deployed \`${SHA:0:7}\` to $DEMO_URL" >> "$GITHUB_STEP_SUMMARY"
