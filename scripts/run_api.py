@@ -8,6 +8,7 @@ In the container (Render, or `docker run` on a PC), env vars change these things
   PORT                 the port to listen on: Render sets it; the image's default is 7860.
                        API_PORT, if set, wins (handy to run a second API next to another one).
   FRONTEND_DIR=...     also hand out the built page (frontend/dist), since there is no Vite online
+  RENDER_GIT_COMMIT    set by Render: the commit running, shown by /api/health (the deploy workflow waits for it)
   FORWARDED_ALLOW_IPS  read by uvicorn itself: which proxy may tell us the visitor's IP (X-Forwarded-For).
                        Default 127.0.0.1 = trust nobody else, so a visitor cannot fake their IP.
 """
@@ -57,6 +58,7 @@ def main() -> None:
             captcha=make_captcha_check(settings.turnstile_secret),
             hash_ip=IpHasher(settings.ip_hash_secret),
             frontend_dir=args.frontend_dir,
+            version=os.environ.get("RENDER_GIT_COMMIT") or None,
         )
         uvicorn.run(create_app(context), host=args.host, port=args.port)
     finally:
