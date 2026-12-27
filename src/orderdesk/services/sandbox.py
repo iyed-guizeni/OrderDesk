@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr
@@ -6,7 +7,7 @@ from uuid import uuid4
 
 import psycopg
 
-from orderdesk.db import tenants
+from orderdesk.db import tenants, usage
 from orderdesk.db.demo_erp import seed_catalogue
 from orderdesk.db.tenants import Tenant
 from orderdesk.domain.pack import BusinessPack, SampleEmail
@@ -61,6 +62,18 @@ def delete_expired_sandboxes(
         delete_sandbox(conn, checkpointer, tenant_id)
         deleted.append(tenant_id)
     return deleted
+
+
+@dataclass(frozen=True)
+class Cleanup:
+    sandboxes: list[int]  # ids of the expired sandboxes deleted
+    old_counters: int  # usage counters past their retention (the hashed IPs go with them)
+
+
+def clean_up(conn: psycopg.Connection, checkpointer: ThreadDeleter, now: datetime) -> Cleanup:
+    """The housekeeping run by `scripts/sandbox.py delete-expired` and, every hour, by the worker."""
+    sandboxes = delete_expired_sandboxes(conn, checkpointer, now)
+    return Cleanup(sandboxes=sandboxes, old_counters=usage.delete_old(conn, now))
 
 
 def build_sample_eml(pack: BusinessPack, sample: SampleEmail, now: datetime) -> bytes:

@@ -3,10 +3,14 @@
 python scripts/run_workers.py          # runs until Ctrl+C
 python scripts/run_workers.py --once   # processes waiting jobs, then exits
 python scripts/run_workers.py --tenant 1003 --tenant 1004   # only these tenants
+
+While it runs, it also deletes expired sandboxes and old usage counters once an hour (demo ERP only), the same
+cleanup as `scripts/sandbox.py delete-expired`: a hosted container has no cron to run that command.
 """
 
 import argparse
 import logging
+from datetime import UTC, datetime
 
 from langchain_core.tracers.langchain import wait_for_all_tracers
 
@@ -17,15 +21,19 @@ from orderdesk.feedback import LangSmithFeedback, make_send_feedback
 from orderdesk.jobs.queue import PROCESS_EMAIL, SEND_FEEDBACK
 from orderdesk.jobs.worker import (
     HANDLERS,
+    Every,
     default_worker_name,
     make_tenant_process_email,
     run_forever,
     run_until_empty,
 )
 from orderdesk.profiles.packs import get_pack
+from orderdesk.services.sandbox import clean_up
 from orderdesk.storage import LocalStorage
 from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
 from orderdesk.workflow.tenant_graph import GraphCache, make_graph_opener
+
+CLEANUP_EVERY_SECONDS = 60 * 60
 
 
 def main() -> None:
@@ -64,7 +72,19 @@ def main() -> None:
                 count = run_until_empty(conn, worker_name, handlers, tenant_ids)
                 print(f"processed {count} job(s)")
             else:
-                run_forever(conn, worker_name, handlers=handlers, tenant_ids=tenant_ids)
+                chores = []
+                if settings.erp_backend == "demo":  # sandboxes exist only with the demo ERP
+
+                    def cleanup() -> None:
+                        done = clean_up(conn, checkpointer, datetime.now(UTC))
+                        logging.info(
+                            "cleanup: %d expired sandbox(es), %d old usage counter(s)",
+                            len(done.sandboxes),
+                            done.old_counters,
+                        )
+
+                    chores.append(Every(CLEANUP_EVERY_SECONDS, cleanup))
+                run_forever(conn, worker_name, handlers=handlers, tenant_ids=tenant_ids, chores=chores)
     finally:
         if graphs is not None:
             graphs.close()

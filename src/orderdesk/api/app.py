@@ -7,11 +7,13 @@ Endpoints are plain `def`: FastAPI runs them in a thread pool, so blocking datab
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated
 
 import psycopg
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from langsmith import Client
 
 from orderdesk.api.captcha import CaptchaCheck, captcha_off
@@ -76,6 +78,7 @@ class ApiContext:
     sse_max_seconds: float = SSE_MAX_SECONDS
     captcha: CaptchaCheck = captcha_off
     hash_ip: IpHasher = field(default_factory=lambda: IpHasher(None))
+    frontend_dir: Path | None = None  # the built page (frontend/dist) to serve; None = Vite serves it (dev)
 
 
 def _context(request: Request) -> ApiContext:
@@ -154,6 +157,20 @@ def _role(persona: PersonaKey) -> dict:
 
 
 router = APIRouter(prefix="/api")
+
+
+@router.get("/health")
+def health(context: Ctx) -> JSONResponse:
+    """Is the API up, and does the database answer? Used by the deploy smoke test and the keep-alive ping.
+
+    Public on purpose (no sandbox needed), and it says nothing else: no version, no error text.
+    """
+    try:
+        with connect(context.settings.database_url) as conn:
+            conn.execute("SELECT 1")
+    except psycopg.Error:
+        return JSONResponse(status_code=503, content={"status": "database unavailable"})
+    return JSONResponse(content={"status": "ok"})
 
 
 @router.get("/config")
@@ -498,6 +515,11 @@ def create_app(context: ApiContext) -> FastAPI:
     app = FastAPI(title="OrderDesk demo API")
     app.state.context = context
     app.include_router(router)
+    if context.frontend_dir is not None:
+        # Production (one container): the API also hands out the built page (`npm run build` → frontend/dist).
+        # Mounted AFTER the /api routes, so they are matched first; anything else is a file from dist,
+        # and "/" gives index.html (html=True). On a PC this stays off and Vite serves the page.
+        app.mount("/", StaticFiles(directory=context.frontend_dir, html=True), name="frontend")
     app.add_exception_handler(AllProvidersFailed, _llm_busy)
     app.add_exception_handler(DailyLimitReached, _llm_limit)  # the more specific handler wins
     return app

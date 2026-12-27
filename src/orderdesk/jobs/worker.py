@@ -148,17 +148,46 @@ def run_one(
     return True
 
 
+class Every:
+    """Runs `task` at most once per `seconds`: the first call runs it, later calls only when the time has come.
+
+    The worker calls `tick()` on each turn of its loop. A Space has no cron, and the worker runs all the time
+    anyway, so it does the hourly housekeeping itself. A failing task is logged and retried next time:
+    housekeeping must never stop the worker from processing emails.
+    """
+
+    def __init__(self, seconds: float, task: Callable[[], None], clock: Callable[[], float] = time.monotonic) -> None:
+        self.seconds = seconds
+        self.task = task
+        self.clock = clock
+        self.next_at: float | None = None  # None = never run yet: run on the first tick
+
+    def tick(self) -> None:
+        now = self.clock()
+        if self.next_at is not None and now < self.next_at:
+            return
+        self.next_at = now + self.seconds
+        try:
+            self.task()
+        except Exception:
+            log.exception("periodic task failed; it will run again in %.0f s", self.seconds)
+
+
 def run_forever(
     conn: psycopg.Connection,
     worker_name: str,
     poll_seconds: float = 2.0,
     handlers: dict[str, Handler] = HANDLERS,
     tenant_ids: list[int] | None = None,
+    chores: list[Every] | None = None,
 ) -> None:
-    """Process jobs until stopped with Ctrl+C. Waits `poll_seconds` when the queue is empty."""
+    """Process jobs until stopped with Ctrl+C. Waits `poll_seconds` when the queue is empty.
+    `chores` (e.g. the hourly cleanup) are checked on every turn and run when their time has come."""
     log.info("worker %s started", worker_name)
     try:
         while True:
+            for chore in chores or []:
+                chore.tick()
             if not run_one(conn, worker_name, handlers, tenant_ids):
                 time.sleep(poll_seconds)
     except KeyboardInterrupt:
