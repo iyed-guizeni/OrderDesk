@@ -79,6 +79,7 @@ class ApiContext:
     captcha: CaptchaCheck = captcha_off
     hash_ip: IpHasher = field(default_factory=lambda: IpHasher(None))
     frontend_dir: Path | None = None  # the built page (frontend/dist) to serve; None = Vite serves it (dev)
+    version: str | None = None  # the git commit running (Render's RENDER_GIT_COMMIT); None on a PC
 
 
 def _context(request: Request) -> ApiContext:
@@ -161,16 +162,19 @@ router = APIRouter(prefix="/api")
 
 @router.get("/health")
 def health(context: Ctx) -> JSONResponse:
-    """Is the API up, and does the database answer? Used by the deploy smoke test and the keep-alive ping.
+    """Is the API up, and does the database answer? Used by Render, the deploy check and the keep-alive ping.
 
-    Public on purpose (no sandbox needed), and it says nothing else: no version, no error text.
+    Public on purpose (no sandbox needed). Online it also names the git commit running, so the deploy workflow knows
+    when the NEW version answers (not the old one still running during the switch). Never any error text.
     """
     try:
         with connect(context.settings.database_url) as conn:
             conn.execute("SELECT 1")
     except psycopg.Error:
         return JSONResponse(status_code=503, content={"status": "database unavailable"})
-    return JSONResponse(content={"status": "ok"})
+    if context.version is None:
+        return JSONResponse(content={"status": "ok"})
+    return JSONResponse(content={"status": "ok", "version": context.version})
 
 
 @router.get("/config")

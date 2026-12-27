@@ -215,7 +215,7 @@ jobs:
           docker run -d --name app -p 7860:7860 \
             -e GOOGLE_API_KEY=fake -e NVIDIA_API_KEY=fake -e OPENROUTER_API_KEY=fake -e APINEX_API_KEY=fake \
             orderdesk:ci
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -sf http://localhost:7860/api/health; then break; fi
             sleep 2
           done
