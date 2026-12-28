@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import type { Handoff, PersonaKey, StoredReply } from "../api/types";
 
 const GATE_TEXT: Record<StoredReply["kind"], string> = {
@@ -67,15 +67,30 @@ export function ReplyPanel({ emailId, persona, personaName, onDecided }: Props) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [missing, setMissing] = useState(false);
+
   useEffect(() => {
+    let live = true;
     api
       .reply(emailId)
       .then((stored) => {
+        if (!live) return;
         setReply(stored);
         setText(stored.draft_body);
       })
-      .catch(() => setReply(null));
-  }, [emailId]);
+      .catch((caught) => {
+        if (!live) return;
+        setReply(null);
+        // 404: the task list is out of date (no reply stored for this email): ask for a fresh one.
+        if (caught instanceof ApiError && caught.status === 404) {
+          setMissing(true);
+          onDecided();
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [emailId, onDecided]);
 
   async function decide(action: () => Promise<unknown>) {
     setBusy(true);
@@ -89,7 +104,9 @@ export function ReplyPanel({ emailId, persona, personaName, onDecided }: Props) 
     }
   }
 
-  if (reply === null) return <div className="empty">Loading the reply…</div>;
+  if (reply === null) {
+    return <div className="empty">{missing ? "This reply is no longer waiting: updating…" : "Loading the reply…"}</div>;
+  }
   return (
     <div className="reply">
       <div className="banner wait">
