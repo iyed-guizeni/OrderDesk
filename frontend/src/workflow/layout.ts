@@ -59,6 +59,7 @@ export const EDGES: [string, string][] = [
   ["review", "write_draft"],
   ["review", "draft_reply"], // rejected, and the client is told
   ["write_draft", "learn"],
+  ["write_draft", "review"], // a duplicate was written while this order waited: back to review, nothing written
   ["learn", "draft_reply"],
   ["handoff", "draft_reply"], // acknowledgement to the client
   ["draft_reply", "reply_gate"],
@@ -68,6 +69,9 @@ export const edgeKey = (from: string, to: string) => `${from}>${to}`;
 
 /** Edges drawn top-to-bottom even though the boxes are also apart sideways (keeps the right column readable). */
 const VERTICAL = new Set(["learn>draft_reply", "review>draft_reply", "link>read_changes", "read_changes>resolve", "read_changes>review"]);
+
+/** Edges that go back to an earlier step. */
+const BACK = new Set(["write_draft>review"]);
 
 const byId = new Map(NODES.map((node) => [node.id, node]));
 
@@ -82,6 +86,11 @@ export function edgePath(from: string, to: string): string {
   if (!a || !b) return "";
   const hw = NODE.w / 2;
   const hh = NODE.h / 2;
+  if (BACK.has(edgeKey(from, to))) {
+    // going back along the same row: an arc over the two boxes, so it never hides the forward edge
+    const top = Math.min(a.y, b.y) - hh;
+    return `M${a.x} ${a.y - hh} C${a.x} ${top - 40} ${b.x} ${top - 40} ${b.x} ${b.y - hh}`;
+  }
   const dx = b.x - a.x;
   if (Math.abs(dx) > NODE.w && !VERTICAL.has(edgeKey(from, to))) {
     const sign = Math.sign(dx);

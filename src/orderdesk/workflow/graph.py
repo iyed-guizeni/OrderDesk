@@ -26,7 +26,7 @@ from orderdesk.workflow.review import make_review_node
 from orderdesk.workflow.router import is_quote_request, route_email
 from orderdesk.workflow.state import WorkflowState
 from orderdesk.workflow.validate import make_validate_node
-from orderdesk.workflow.write_draft import make_write_draft_node
+from orderdesk.workflow.write_draft import after_write_draft, make_write_draft_node
 
 
 def after_resolve(state: WorkflowState) -> Literal["choose", "resolve_agent", "__end__"]:
@@ -93,9 +93,9 @@ def build_graph(
     builder.add_node("resolve", make_resolve_node(erp, search, aliases))
     builder.add_node("choose", make_choose_node(choose_llm, profile))
     builder.add_node("resolve_agent", make_resolve_agent_node(agent_llm, profile, erp, search))
-    builder.add_node("validate", make_validate_node(erp))
+    builder.add_node("validate", make_validate_node(erp, book))
     builder.add_node("review", make_review_node(erp))
-    builder.add_node("write_draft", make_write_draft_node(writer))
+    builder.add_node("write_draft", make_write_draft_node(writer, erp, book))
     builder.add_node("learn", make_learn_node(alias_writer))
     builder.add_node("draft_reply", make_draft_reply_node(reply_llm, profile))
     builder.add_node("reply_gate", make_reply_gate_node())
@@ -124,7 +124,8 @@ def build_graph(
         after_review,
         {"write_draft": "write_draft", "draft_reply": "draft_reply", END: END},
     )
-    builder.add_edge("write_draft", "learn")
+    # A duplicate written while this order waited for review: back to review instead of writing.
+    builder.add_conditional_edges("write_draft", after_write_draft, {"review": "review", "learn": "learn"})
     builder.add_edge("learn", "draft_reply")
     builder.add_edge("draft_reply", "reply_gate")
     builder.add_edge("reply_gate", END)

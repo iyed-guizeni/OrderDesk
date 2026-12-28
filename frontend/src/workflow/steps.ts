@@ -118,14 +118,17 @@ function finishedText(node: string | null, f: Record<string, unknown>): string {
       const open = left > 0 ? `, ${left} still open` : "";
       return `${plural(f.resolved, "line")} matched to a product${open}`;
     }
-    case "validate":
-      return `Checked: total ${money(f.total)}, ${plural(f.issues, "issue")}`;
+    case "validate": {
+      const duplicate = f.duplicate_of ? `, may repeat ${f.duplicate_of}` : "";
+      return `Checked: total ${money(f.total)}, ${plural(f.issues, "issue")}${duplicate}`;
+    }
     case "review": {
       const who = f.by ? ` by ${f.by}` : "";
       if (f.decision === "approve") return `Approved${who}, total ${money(f.total)}`;
       return `Rejected${who}`;
     }
     case "write_draft":
+      if (f.duplicate_of) return `Not written: ${f.duplicate_of} was written while this order waited. Back to review`;
       if (f.action === "amended") return `Draft quotation ${f.quotation} changed in the ERP`;
       if (f.action === "cancelled") return `Draft quotation ${f.quotation} cancelled in the ERP`;
       return `Draft quotation ${f.quotation} written to the ERP`;

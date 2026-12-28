@@ -69,15 +69,8 @@ def build_draft(extracted: ExtractedOrder, resolved: ResolvedOrder, erp: ErpPort
     order_issues: list[OrderIssue] = []
     if resolved.customer is None:
         order_issues.append(OrderIssue(kind="unknown_customer", detail="The sender is not a known customer"))
-    elif extracted.po_number:
-        existing = erp.find_order_by_client_ref(resolved.customer.id, extracted.po_number)
-        if existing is not None:
-            order_issues.append(
-                OrderIssue(
-                    kind="po_already_used",
-                    detail=f"PO {extracted.po_number} is already on {existing.order_id}",
-                )
-            )
+    # Duplicates (same PO, or same lines without a PO) are checked by the Validate node for new orders only:
+    # checks/duplicates.py. An amendment carries the PO of the very order it changes.
     if not resolved.lines:
         order_issues.append(OrderIssue(kind="no_lines", detail="The order has no lines"))
 

@@ -1,5 +1,6 @@
 """What the resolver needs from the outside world. Implemented by MemoryCatalogue today; Odoo and Postgres later."""
 
+from contextlib import AbstractContextManager
 from typing import Protocol
 
 from orderdesk.domain.catalogue import Candidate, Customer, PastOrder, Product
@@ -75,6 +76,15 @@ class ErpWriter(Protocol):
     def cancel_draft_quotation(self, quotation_id: str, customer_id: int) -> None:
         """Cancel this customer's DRAFT quotation. Raises NotADraft for a confirmed or unknown order.
         Idempotent: an already cancelled quotation stays cancelled."""
+        ...
+
+    def customer_lock(self, customer_id: int) -> AbstractContextManager[None]:
+        """Writes for this customer take turns inside the block: two approvals for the same client never check
+        for duplicates and write at the same time. Other customers never wait."""
+        ...
+
+    def quotation_for_origin(self, origin: str) -> str | None:
+        """The id of the quotation already written for this origin (this email), or None."""
         ...
 
 

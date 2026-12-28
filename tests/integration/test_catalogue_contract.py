@@ -82,6 +82,12 @@ class PostgresContractBackend:
     def cancel_draft_quotation(self, quotation_id, customer_id):
         return self.writer.cancel_draft_quotation(quotation_id, customer_id)
 
+    def customer_lock(self, customer_id):
+        return self.writer.customer_lock(customer_id)
+
+    def quotation_for_origin(self, origin):
+        return self.writer.quotation_for_origin(origin)
+
 
 class OdooContractBackend:
     def __init__(self, adapter: OdooAdapter) -> None:
@@ -120,6 +126,12 @@ class OdooContractBackend:
 
     def cancel_draft_quotation(self, quotation_id, customer_id):
         return self.writer.cancel_draft_quotation(quotation_id, customer_id)
+
+    def customer_lock(self, customer_id):
+        return self.writer.customer_lock(customer_id)
+
+    def quotation_for_origin(self, origin):
+        return self.writer.quotation_for_origin(origin)
 
 
 def test_get_product_ignores_case_spaces_and_dashes(backend) -> None:
@@ -207,9 +219,12 @@ def test_draft_quotation_is_idempotent_and_never_a_confirmed_order(backend, requ
         client_ref="CONTRACT",
         lines=[QuotationLine(code="PF60375", quantity=1, unit_price=175.0)],
     )
-    first = backend.create_draft_quotation(request)
+    assert backend.quotation_for_origin(origin) is None
+    with backend.customer_lock(customer.id):  # the duplicate check and the write happen inside this block
+        first = backend.create_draft_quotation(request)
     second = backend.create_draft_quotation(request)
     assert first == second
+    assert backend.quotation_for_origin(origin) == first
     assert first not in {order.order_id for order in backend.past_orders(customer.id, 200)}
 
 

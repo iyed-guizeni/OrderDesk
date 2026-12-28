@@ -24,6 +24,9 @@ type Props = {
   onDecided: () => void;
 };
 
+/** Order issues shown as a warning: a person may still approve (mirrors WARNING_ONLY in domain/draft.py). */
+const WARNING_ONLY = new Set(["possible_duplicate"]);
+
 const ISSUE_TEXT: Record<string, string> = {
   no_product: "no product found",
   no_quantity: "no quantity",
@@ -193,8 +196,10 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
         </div>
       )}
       {draft.order_issues.map((issue) => (
-        <div key={issue.kind} className="banner warn">
+        <div key={`${issue.kind}-${issue.order_id ?? ""}`} className={`banner ${WARNING_ONLY.has(issue.kind) ? "warn" : "bad"}`}>
           {issue.detail}
+          {WARNING_ONLY.has(issue.kind) && " You can still approve it if the client really orders it again."}
+          {issue.kind === "po_already_used" && " Reject it as a duplicate, or ask the client."}
         </div>
       ))}
       {review.errors.length > 0 && errors.length === 0 && (
