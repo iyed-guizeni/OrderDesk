@@ -53,7 +53,21 @@ def _resolution_facts(resolved: Any) -> dict:
 def _draft_facts(draft: Any) -> dict:
     lines = _get(draft, "lines") or []
     issues = len(_get(draft, "order_issues") or []) + sum(len(_get(line, "issues") or []) for line in lines)
-    return {"lines": len(lines), "total": _get(draft, "total"), "issues": issues}
+    facts = {"lines": len(lines), "total": _get(draft, "total"), "issues": issues}
+    duplicate_of = _duplicate_of(draft)
+    if duplicate_of is not None:
+        facts["duplicate_of"] = duplicate_of
+    return facts
+
+
+def _duplicate_of(draft: Any) -> str | None:
+    """The order this one may repeat (an order id: safe to show), from the latest duplicate issue."""
+    found = [
+        _get(issue, "order_id")
+        for issue in _get(draft, "order_issues") or []
+        if _get(issue, "kind") in {"po_already_used", "possible_duplicate"}
+    ]
+    return found[-1] if found else None
 
 
 def node_facts(node: str, update: dict) -> dict:
@@ -110,6 +124,8 @@ def node_facts(node: str, update: dict) -> dict:
             return {"change": kind, "lines": len(_get(draft, "lines") or []), "total": _get(draft, "total")}
         return {"change": kind, "lines": len(_get(update.get("extracted_order"), "lines") or [])}
     if node == "write_draft":
+        if update.get("review_notice"):  # a duplicate appeared: nothing written, the order is back at review
+            return {"quotation": None, "duplicate_of": _duplicate_of(update.get("draft_order"))}
         return {"quotation": update.get("erp_quotation_id"), "action": update.get("erp_action")}
     if node == "learn":
         return {"learned": update.get("learned_aliases", 0), "forgotten": update.get("forgotten_aliases", 0)}

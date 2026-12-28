@@ -23,6 +23,7 @@ class WorkflowState(BaseModel):
     draft_order: DraftOrder | None = None
     review_decision: ReviewDecision | None = None
     approved_order: DraftOrder | None = None
+    review_notice: list[str] = []  # why the order came back to review (e.g. a duplicate written while it waited)
     erp_quotation_id: str | None = None
     erp_action: Literal["created", "amended", "cancelled"] | None = None  # what write_draft did to the quotation
     learned_aliases: int = 0

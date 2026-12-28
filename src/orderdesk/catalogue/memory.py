@@ -5,7 +5,9 @@ Postgres full-text + pgvector search, the product_synonyms table) keep the same 
 """
 
 import datetime
-from collections.abc import Callable, Iterable, Mapping
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 
 from orderdesk.catalogue.ports import NotADraft
 from orderdesk.catalogue.scoring import rank_products
@@ -38,6 +40,7 @@ class MemoryCatalogue:
         self._draft_states: dict[str, str] = {}  # quotation id -> "draft" | "cancelled"
         self._draft_dates: dict[str, datetime.date] = {}
         self._alias_events: dict[tuple[int, int, str], str] = {}
+        self._write_lock = threading.Lock()  # one write block at a time (customer_lock)
 
     def find_customer(self, email: str) -> Customer | None:
         return self._customers.get(email.strip().lower())
@@ -127,6 +130,14 @@ class MemoryCatalogue:
         self._draft_states[quotation_id] = "draft"
         self._draft_dates[quotation_id] = self._today()
         return quotation_id
+
+    @contextmanager
+    def customer_lock(self, customer_id: int) -> Iterator[None]:
+        with self._write_lock:  # in memory, one lock for every customer is enough
+            yield
+
+    def quotation_for_origin(self, origin: str) -> str | None:
+        return self._draft_ids_by_origin.get(origin)
 
     def _own_draft(self, quotation_id: str, customer_id: int) -> str:
         """The stored id of this customer's quotation, or NotADraft."""

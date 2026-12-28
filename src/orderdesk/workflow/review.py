@@ -51,7 +51,7 @@ def make_review_node(erp: ErpPort) -> Callable[[WorkflowState], dict]:
         if draft is None:
             raise ValueError("Review needs a draft order")
 
-        errors: list[str] = []
+        errors: list[str] = list(state.review_notice)  # e.g. sent back by write_draft: a duplicate appeared
         submitted_by: str | None = None
         change = change_payload(state)
         cancelling = state.change_kind == "cancel"
@@ -79,6 +79,6 @@ def make_review_node(erp: ErpPort) -> Callable[[WorkflowState], dict]:
             if not errors and approved is not None:
                 errors = approval_problems(decision, approved.total, submitted_by)
             if not errors:
-                return {"review_decision": decision, "approved_order": approved}
+                return {"review_decision": decision, "approved_order": approved, "review_notice": []}
 
     return review
