@@ -124,18 +124,31 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
   const [reason, setReason] = useState<RejectReason>("other");
   const [notify, setNotify] = useState(true);
 
+  const [movedOn, setMovedOn] = useState(false);
+
   useEffect(() => {
     let live = true;
     api
       .review(emailId)
       .then((next) => {
-        if (live) setReview(next);
+        if (!live) return;
+        setReview(next);
+        setMovedOn(false);
       })
-      .catch(() => live && setReview(null));
+      .catch((caught) => {
+        if (!live) return;
+        setReview(null);
+        // 404: the workflow went past the review (approved a moment ago, maybe in another tab) while the task list
+        // still showed it. Ask for a fresh list rather than waiting for a draft that will never come.
+        if (caught instanceof ApiError && caught.status === 404) {
+          setMovedOn(true);
+          onDecided();
+        }
+      });
     return () => {
       live = false;
     };
-  }, [emailId, version]);
+  }, [emailId, version, onDecided]);
 
   useEffect(() => setEdits({}), [emailId]); // a refused decision keeps the edits, so the visitor can submit them
 
@@ -143,7 +156,9 @@ export function ReviewPanel({ emailId, persona, personas, version, onDecided }: 
   const changes = useMemo(() => (review ? lineChanges(review.draft.lines, edits) : []), [review, edits]);
   const after = useMemo(() => (review ? editedTotal(review.draft.lines, edits) : { total: 0, exact: true }), [review, edits]);
 
-  if (review === null) return <div className="empty">Loading the draft…</div>;
+  if (review === null) {
+    return <div className="empty">{movedOn ? "This email is no longer waiting for review: updating…" : "Loading the draft…"}</div>;
+  }
 
   const change = review.change ?? null;
   const cancelling = change?.kind === "cancel"; // approve or reject only: the lines are what gets cancelled
