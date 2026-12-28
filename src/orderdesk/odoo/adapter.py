@@ -1,6 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 
 from orderdesk.catalogue.ports import NotADraft
@@ -274,6 +275,17 @@ class OdooAdapter:
         commands: list = [[5, 0, 0]]  # remove every line, then create the new ones
         commands.extend([0, 0, self._line_values(line)] for line in lines)
         self.client.call("sale.order", "write", ids=[odoo_id], vals={"order_line": commands})
+
+    def customer_lock(self, customer_id: int) -> AbstractContextManager[None]:
+        """Odoo offers no lock we can hold across calls: best effort (the duplicate check still runs just before
+        the write). This adapter is tested in CI only; sandboxes write to Postgres, which locks."""
+        return nullcontext()
+
+    def quotation_for_origin(self, origin: str) -> str | None:
+        found = self.client.call(
+            "sale.order", "search_read", domain=[["origin", "=", origin]], fields=["name"], limit=1
+        )
+        return str(found[0]["name"]) if found else None
 
     def cancel_draft_quotation(self, quotation_id: str, customer_id: int) -> None:
         odoo_id, state = self._own_order(quotation_id, customer_id)

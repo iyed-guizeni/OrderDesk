@@ -66,6 +66,15 @@ group("describe", () => {
     );
   });
 
+  test("a possible duplicate is named at Validate, and a write that found one says it went back", () => {
+    expect(describe(event("node_finished", "validate", { total: 1335, issues: 1, duplicate_of: "DRAFT-0001" }))).toMatch(
+      /^Checked: total .+, 1 issue, may repeat DRAFT-0001$/,
+    );
+    expect(describe(event("node_finished", "write_draft", { quotation: null, duplicate_of: "DRAFT-0001" }))).toBe(
+      "Not written: DRAFT-0001 was written while this order waited. Back to review",
+    );
+  });
+
   test("a hand-off about a confirmed order names it", () => {
     const facts = { team: "sales", priority: "normal", written_by: "llm", order: "SO-1042", order_state: "confirmed" };
     expect(describe(event("node_finished", "handoff", facts))).toBe(
