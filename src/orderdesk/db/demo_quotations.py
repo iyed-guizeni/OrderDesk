@@ -1,4 +1,6 @@
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import psycopg
 
@@ -51,6 +53,23 @@ class PostgresDrafts:
                     )
 
         return f"{DRAFT_PREFIX}-{int(row[0]):04d}"
+
+    @contextmanager
+    def customer_lock(self, customer_id: int) -> Iterator[None]:
+        """One transaction holding a lock on (tenant, customer) until it commits: a second approval for the same
+        client waits here, then sees the first one's quotation. The writes inside become savepoints of it."""
+        with self.conn.transaction():
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"orderdesk:quotation:{self.tenant_id}:{customer_id}",),
+            )
+            yield
+
+    def quotation_for_origin(self, origin: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT id FROM demo_quotations WHERE tenant_id = %s AND origin = %s", (self.tenant_id, origin)
+        ).fetchone()
+        return None if row is None else f"{DRAFT_PREFIX}-{int(row[0]):04d}"
 
     def _lock_own(self, quotation_id: str, customer_id: int) -> tuple[int, str]:
         """Lock this customer's quotation row (call inside a transaction): (row id, state), or NotADraft."""

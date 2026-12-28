@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict
 from orderdesk.domain.catalogue import Product
 
 LineIssue = Literal["no_product", "no_quantity", "no_price", "discontinued", "unit_differs"]
-OrderIssueKind = Literal["po_already_used", "unknown_customer", "no_lines"]
+OrderIssueKind = Literal["po_already_used", "possible_duplicate", "unknown_customer", "no_lines"]
+WARNING_ONLY: frozenset[str] = frozenset({"possible_duplicate"})  # shown to the reviewer, never blocks approval
 
 
 class DraftLine(BaseModel):
@@ -33,6 +34,7 @@ class OrderIssue(BaseModel):
 
     kind: OrderIssueKind
     detail: str
+    order_id: str | None = None  # the other order, for po_already_used and possible_duplicate
 
 
 class DraftOrder(BaseModel):
@@ -46,5 +48,5 @@ class DraftOrder(BaseModel):
 
     @property
     def blocking(self) -> list[OrderIssue]:
-        """The issues that forbid approval: every order issue, in this batch."""
-        return list(self.order_issues)
+        """The issues that forbid approval: all but warnings (a possible duplicate is for a person to judge)."""
+        return [issue for issue in self.order_issues if issue.kind not in WARNING_ONLY]

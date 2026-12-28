@@ -62,7 +62,7 @@ export type DraftOrder = {
   customer_id: number | null;
   po_number: string | null;
   lines: DraftLine[];
-  order_issues: { kind: string; detail: string }[];
+  order_issues: { kind: string; detail: string; order_id?: string | null }[];
   total: number;
 };
 

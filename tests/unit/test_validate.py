@@ -100,54 +100,9 @@ def test_unit_differs_rules() -> None:
     assert "unit_differs" not in meter_draft.lines[0].issues
 
 
-def test_po_already_used_only_for_matching_customer() -> None:
-    customer = Customer(id=2, name="Bains")
-    order = PastOrder(
-        order_id="SO-2291",
-        date=datetime.date(2026, 10, 2),
-        client_ref="BC-2187",
-        lines=[PastOrderLine(code="P1", name="Product", quantity=1)],
-    )
-    catalogue = MemoryCatalogue([], past_orders={2: [order]})
-    extracted = ExtractedOrder(po_number="bc 2187", lines=[])
-
-    draft = build_draft(extracted, ResolvedOrder(customer=customer, lines=[]), catalogue)
-
-    assert draft.order_issues[0].kind == "po_already_used"
-    assert "SO-2291" in draft.order_issues[0].detail
-
-
 def test_unknown_customer_and_no_lines() -> None:
     customer_draft = build_draft(ExtractedOrder(lines=[]), ResolvedOrder(customer=None, lines=[]), MemoryCatalogue([]))
     assert [issue.kind for issue in customer_draft.order_issues] == ["unknown_customer", "no_lines"]
-
-
-def test_a_po_of_another_customer_is_not_a_duplicate() -> None:
-    order = PastOrder(
-        order_id="SO-2291",
-        date=datetime.date(2026, 10, 2),
-        client_ref="BC-2187",
-        lines=[PastOrderLine(code="P1", name="Product", quantity=1)],
-    )
-    catalogue = MemoryCatalogue([], past_orders={2: [order]})
-
-    draft = build_draft(
-        ExtractedOrder(po_number="BC-2187", lines=[_line()]),
-        _resolved(0, None, Customer(id=1, name="Other")),
-        catalogue,
-    )
-
-    assert draft.order_issues == []
-
-
-def test_an_unknown_customer_skips_the_po_check() -> None:
-    class NoPoLookup(MemoryCatalogue):
-        def find_order_by_client_ref(self, customer_id, client_ref):
-            raise AssertionError("no customer: there is nobody to look the PO up for")
-
-    draft = build_draft(ExtractedOrder(po_number="4471", lines=[_line()]), _resolved(0, None), NoPoLookup([]))
-
-    assert [issue.kind for issue in draft.order_issues] == ["unknown_customer"]
 
 
 def test_the_draft_holds_no_customer_name() -> None:

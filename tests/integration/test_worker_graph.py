@@ -81,6 +81,12 @@ class FailingOnceWriter:
             raise RuntimeError("synthetic draft write failure")
         return self.delegate.create_draft_quotation(request)
 
+    def customer_lock(self, customer_id):
+        return self.delegate.customer_lock(customer_id)
+
+    def quotation_for_origin(self, origin):
+        return self.delegate.quotation_for_origin(origin)
+
 
 class NeverInvokedGraph:
     def __init__(self) -> None:
