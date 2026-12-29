@@ -1,8 +1,8 @@
-// The guide strip: which of the three demo steps the visitor is on, and the one thing to do next. Pure, unit-tested.
+// The guide strip: which of the four demo steps the visitor is on, and the one thing to do next. Pure, unit-tested.
 import type { EmailSummary, Persona } from "../api/types";
 import { money } from "./steps";
 
-export type Guide = { step: 1 | 2 | 3; hint: string };
+export type Guide = { step: 1 | 2 | 3 | 4; hint: string };
 
 const isRunning = (email: EmailSummary) => email.job_status === "pending" || email.job_status === "running";
 
@@ -36,8 +36,8 @@ export function guide(emails: EmailSummary[], acting: Persona | undefined): Guid
   }
   if (newest.reply_status === "sent") {
     return {
-      step: 1,
-      hint: "The reply is in the client inbox and the draft quotation in the ERP view. Try another email, or change that order: send the amendment or cancellation sample.",
+      step: 4,
+      hint: "The reply is in the client inbox and the draft quotation in the ERP tab. Try another email, or change that order: send the amendment or cancellation sample.",
     };
   }
   return { step: 1, hint: "Done. Send another email, or write your own to test the workflow on your wording." };
