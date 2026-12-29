@@ -47,7 +47,9 @@ test("a waiting decision beats a newer email still running", () => {
 });
 
 test("after the reply is sent, the visitor is pointed to the inbox and the ERP", () => {
-  expect(guide([email({ reply_status: "sent", workflow_status: "approved" })], MARC).hint).toContain("client inbox");
+  const { step, hint } = guide([email({ reply_status: "sent", workflow_status: "approved" })], MARC);
+  expect(step).toBe(4);
+  expect(hint).toContain("client inbox");
 });
 
 test("a failed email says so", () => {
