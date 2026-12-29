@@ -1,9 +1,13 @@
+import { MotionConfig } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "../api/client";
 import type { PublicConfig, Sandbox } from "../api/types";
 import { useTurnstile } from "../hooks/useTurnstile";
 import { HeroDemo } from "./HeroDemo";
+import { HomeButton, HomeLink, TiltCard } from "./home/Interactive";
+import { StoryPile } from "./home/storyPile";
+import { useHomeChoreography } from "./home/useHomeChoreography";
 import { Privacy } from "./Privacy";
 import { RouteShowcase } from "./RouteShowcase";
 
@@ -12,81 +16,18 @@ import { RouteShowcase } from "./RouteShowcase";
 
 /** The story, one sentence per scroll step: a claim, then its detail in a quieter tone. */
 const STORY: [string, string][] = [
-  ["Every morning, orders arrive by email.", "A PDF from one client, a spreadsheet from another, “the same as last time” from a third."],
-  ["Someone retypes them, line by line.", "Looking up codes, finishes and past orders before the client calls back."],
-  ["OrderDesk does the reading.", "AI reads the email. Code checks every product and price against your ERP."],
+  [
+    "Every morning, the inbox fills with orders.",
+    "A PDF from one client, a spreadsheet from another, “same as last time” from a third, and a change of finish buried in a reply. Every client writes in their own way, and none of it goes into the ERP as it is.",
+  ],
+  [
+    "So someone retypes every line by hand.",
+    "Looking up codes, finishes and the last order, checking each price, then answering the client. The day goes to typing instead of selling, and one wrong digit ships the wrong product.",
+  ],
+  ["OrderDesk does the reading.", "AI reads every email and attachment. Code checks each product and price against your ERP."],
   ["Your team keeps the last word.", "Nothing reaches the ERP until someone approves it, and only as a draft."],
   ["The quotation is ready, and so is the reply.", "A draft in your ERP and an answer in the client's language."],
 ];
-
-const TRUST: [string, string][] = [
-  ["Approval limits", "per role, and a second person above a threshold."],
-  ["An audit trail", "of every approval, change and refusal."],
-  ["Your ERP", "Odoo today, other systems through an adapter."],
-];
-
-/** Lights the story sentence closest to the middle of the screen (checked once per frame while scrolling). */
-function useActiveLine() {
-  const lines = useRef<(HTMLParagraphElement | null)[]>([]);
-  const [active, setActive] = useState(0);
-  useEffect(() => {
-    let frame = 0;
-    function update() {
-      frame = 0;
-      const middle = window.innerHeight / 2;
-      let best = 0;
-      let bestDistance = Infinity;
-      lines.current.forEach((line, index) => {
-        if (!line) return;
-        const box = line.getBoundingClientRect();
-        const distance = Math.abs(box.top + box.height / 2 - middle);
-        if (distance < bestDistance) [best, bestDistance] = [index, distance];
-      });
-      setActive(best);
-    }
-    function schedule() {
-      if (!frame) frame = window.requestAnimationFrame(update);
-    }
-    update();
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-      window.cancelAnimationFrame(frame);
-    };
-  }, []);
-  return { lines, active };
-}
-
-/** A section that rises into place the first time it scrolls into view (CSS does nothing when motion is reduced). */
-function Reveal({ className, label, children }: { className: string; label?: string; children: React.ReactNode }) {
-  const element = useRef<HTMLElement>(null);
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const target = element.current;
-    if (!target || typeof IntersectionObserver === "undefined") {
-      setShown(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setShown(true);
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.12, rootMargin: "0px 0px -8% 0px" },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <section ref={element} className={`${className} reveal${shown ? " in" : ""}`} aria-label={label}>
-      {children}
-    </section>
-  );
-}
 
 /** The home page with "Try the live demo": no account, a private sandbox bound to this browser for 24 hours (ADR 36). */
 export function Landing({ config, onReady }: { config: PublicConfig; onReady: (sandbox: Sandbox) => void }) {
@@ -95,7 +36,8 @@ export function Landing({ config, onReady }: { config: PublicConfig; onReady: (s
   const captcha = useTurnstile(config.turnstile_site_key);
   const waitingForCaptcha = captcha.needed && captcha.token === null;
   const contact = config.contact_linkedin_url;
-  const story = useActiveLine();
+  const root = useRef<HTMLDivElement>(null);
+  useHomeChoreography(root);
 
   useEffect(() => {
     document.body.classList.add("home-page"); // the home page's own white theme (styles.css)
@@ -121,18 +63,22 @@ export function Landing({ config, onReady }: { config: PublicConfig; onReady: (s
       : "Try the live demo";
   const buttons = (
     <div className="cta">
-      <button className="btn primary big" onClick={start} disabled={busy || waitingForCaptcha}>
+      <HomeButton className="btn primary big" onClick={start} disabled={busy || waitingForCaptcha}>
         {demoLabel}
-      </button>
+      </HomeButton>
       {contact && (
-        <a className="btn big" href={contact} target="_blank" rel="noopener noreferrer">
+        <HomeLink className="btn big" href={contact} target="_blank" rel="noopener noreferrer">
           Contact the founder
-        </a>
+        </HomeLink>
       )}
     </div>
   );
 
   return (
+    <MotionConfig reducedMotion="user">
+      {/* the smooth-scroll frame (ScrollSmoother, desktop only): without it, these are two plain blocks */}
+      <div className="smooth-wrapper" ref={root}>
+        <div className="smooth-content">
     <main className="home">
       <header className="home-top">
         <span className="wordmark">OrderDesk</span>
@@ -144,56 +90,108 @@ export function Landing({ config, onReady }: { config: PublicConfig; onReady: (s
       </header>
 
       <section className="hero">
-        <h1>
-          Order emails in.
-          <br />
-          Draft quotations out.
-        </h1>
-        <p className="lead">
-          OrderDesk reads your clients' order emails and prepares the quotation in your ERP. Your team just approves.
-        </p>
-        {buttons}
-        <div ref={captcha.box} className="captcha" />
-        {(error ?? captcha.error) && <p className="banner bad">{error ?? captcha.error}</p>}
-        <HeroDemo />
+        <div className="hero-grid" aria-hidden="true" />
+        <div className="hero-glow" aria-hidden="true" />
+        <div className="hero-copy">
+          <h1>
+            Order emails in.
+            <br />
+            Draft quotations out.
+          </h1>
+          <p className="lead">
+            OrderDesk reads your clients' order emails and prepares the quotation in your ERP. Your team just approves.
+          </p>
+          {buttons}
+          <div ref={captcha.box} className="captcha" />
+          {(error ?? captcha.error) && <p className="banner bad">{error ?? captcha.error}</p>}
+        </div>
+        <div className="stage-wrap">
+          <HeroDemo />
+        </div>
       </section>
 
       <section className="story" aria-label="The problem OrderDesk solves">
-        {STORY.map(([claim, rest], index) => (
-          <p
-            key={claim}
-            ref={(element) => {
-              story.lines.current[index] = element;
-            }}
-            className={index === story.active ? "on" : undefined}
-          >
-            <span className="claim">{claim}</span> <span>{rest}</span>
-          </p>
-        ))}
+        <div className="story-frame">
+          <div className="story-text">
+            <ol className="story-ticks" aria-hidden="true">
+              {STORY.map(([claim]) => (
+                <li key={claim}>
+                  <i />
+                </li>
+              ))}
+            </ol>
+            <div className="story-copy">
+              {STORY.map(([claim, rest]) => (
+                <div className="chapter" key={claim}>
+                  <p className="claim">{claim}</p>
+                  <p className="rest">{rest}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="story-desk">
+            <StoryPile />
+          </div>
+        </div>
       </section>
 
-      <Reveal className="route-section" label="How each email is handled">
-        <h2>Every email takes its own route.</h2>
-        <p className="route-intro">
+      <section className="route-section" aria-label="How each email is handled">
+        <h2 className="split-reveal">Every email takes its own route.</h2>
+        <p className="route-intro fade-reveal">
           Orders, price requests, changes and after-sales questions each follow a fixed path. AI reads, code checks,
           and a person approves.
         </p>
         <RouteShowcase />
-      </Reveal>
+      </section>
 
-      <Reveal className="trust" label="Built for trust">
-        {TRUST.map(([title, text]) => (
-          <p key={title}>
-            <b>{title}</b> {text}
-          </p>
-        ))}
-      </Reveal>
+      <section className="trust" aria-label="Built for trust">
+        <h2 className="split-reveal">Nothing reaches your ERP without a person.</h2>
+        <div className="trust-grid">
+          <TiltCard index={0} className="trust-card">
+            <h3>Approval limits</h3>
+            <p>Per role, and a second person above a threshold.</p>
+            <dl className="artifact limits">
+              <dt>Sales assistant</dt>
+              <dd>up to 1 000 €</dd>
+              <dt>Sales manager</dt>
+              <dd>any amount</dd>
+              <dt>Above 1 000 €</dt>
+              <dd>a second person</dd>
+            </dl>
+          </TiltCard>
+          <TiltCard index={1} className="trust-card">
+            <h3>An audit trail</h3>
+            <p>Of every approval, change and refusal.</p>
+            <ol className="artifact trail">
+              <li>
+                <b>Submitted</b> by the sales assistant
+              </li>
+              <li>
+                <b>Approved</b> by the sales manager
+              </li>
+              <li>
+                <b>Reply sent</b> to the client
+              </li>
+            </ol>
+          </TiltCard>
+          <TiltCard index={2} className="trust-card">
+            <h3>Your ERP</h3>
+            <p>Odoo today, other systems through an adapter.</p>
+            <div className="artifact erps">
+              <span>Odoo</span>
+              <span>Demo ERP</span>
+              <span className="next">Your system</span>
+            </div>
+          </TiltCard>
+        </div>
+      </section>
 
-      <Reveal className="finale">
-        <h2>Play the client. Then approve as the company.</h2>
-        <p>A private sandbox with a fictional distributor. No account, deleted after 24 hours.</p>
+      <section className="finale">
+        <div className="finale-grid" aria-hidden="true" />
+        <h2 className="split-reveal">Play the client. Then approve as the company.</h2>
+        <p className="fade-reveal">A private sandbox with a fictional distributor. No account, deleted after 24 hours.</p>
         {buttons}
-      </Reveal>
+      </section>
 
       <footer className="home-foot">
         <Privacy captcha={captcha.needed} />
@@ -230,5 +228,8 @@ export function Landing({ config, onReady }: { config: PublicConfig; onReady: (s
         )}
       </footer>
     </main>
+        </div>
+      </div>
+    </MotionConfig>
   );
 }

@@ -1,11 +1,15 @@
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { EDGES, NODE, NODES, edgeKey, edgePath } from "../workflow/layout";
 import { GATES, ROUTES } from "../workflow/showcase";
 import { KIND_TEXT, stepInfo } from "../workflow/steps";
+import { SPRING } from "./home/motion";
 
 // The home page's animated workflow graph: the same boxes and edges as the live demo (layout.ts), playing four real
 // routes one after another. The envelope flies along each edge and draws it; the boxes off the route fade away.
+// The envelope keeps its own frame loop (it follows the real edge paths); Motion only moves the tabs' pill and swaps
+// the email and the caption.
 
 const HOP_MS = 720;
 const DWELL_MS = 950; // time on each step
@@ -178,7 +182,10 @@ export function RouteShowcase() {
               setRun((n) => n + 1);
             }}
           >
-            {item.label}
+            {index === routeIndex && (
+              <motion.span layoutId="route-pill" className="route-pill" transition={SPRING} aria-hidden="true" />
+            )}
+            <span className="route-tab-label">{item.label}</span>
             {index === routeIndex && (
               <span
                 key={`${item.key}-${run}-${onScreen}`}
@@ -191,9 +198,18 @@ export function RouteShowcase() {
       </div>
 
       <div className="route-panel">
-        <p className="route-email" key={route.key}>
-          {route.email}
-        </p>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.p
+            className="route-email"
+            key={route.key}
+            initial={{ opacity: 0, x: -28 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 28 }}
+            transition={{ duration: 0.3, ease: [0.2, 0.7, 0.2, 1] }}
+          >
+            {route.email}
+          </motion.p>
+        </AnimatePresence>
         <div className="route-scroll" ref={scroller}>
           <svg className="route-graph" viewBox="0 95 1000 485" role="img" aria-label={`The route of a ${route.label.toLowerCase()} email through the workflow`}>
             <defs>
@@ -253,7 +269,14 @@ export function RouteShowcase() {
           {current && currentInfo ? (
             <>
               <b>{currentInfo.label}</b>
-              <span key={`${route.key}-${reached}`}>{current.text}</span>
+              <motion.span
+                key={`${route.key}-${reached}`}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4, ease: [0.2, 0.7, 0.2, 1] }}
+              >
+                {current.text}
+              </motion.span>
             </>
           ) : (
             <span>An email arrives…</span>

@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 
 import { ApiError, api } from "./api/client";
 import type { PublicConfig, Sandbox } from "./api/types";
-import { Landing } from "./components/Landing";
-import { Workspace } from "./components/Workspace";
+
+// Two chunks: the home page carries the animation libraries (GSAP, Motion), the workspace never loads them.
+const Landing = lazy(() => import("./components/Landing").then((module) => ({ default: module.Landing })));
+const Workspace = lazy(() => import("./components/Workspace").then((module) => ({ default: module.Workspace })));
 
 type Session =
   | { state: "loading" }
@@ -36,8 +38,13 @@ export function App() {
   if (session.state === "down") return <p className="loading">{session.message}</p>;
   if (configFailed) return <p className="loading">The demo is not reachable right now. Try again in a minute.</p>;
   if (session.state === "loading" || config === null) return <p className="loading">Loading…</p>;
-  if (session.state === "none") {
-    return <Landing config={config} onReady={(sandbox) => setSession({ state: "ready", sandbox })} />;
-  }
-  return <Workspace sandbox={session.sandbox} config={config} onGone={() => setSession({ state: "none" })} />;
+  return (
+    <Suspense fallback={<p className="loading">Loading…</p>}>
+      {session.state === "none" ? (
+        <Landing config={config} onReady={(sandbox) => setSession({ state: "ready", sandbox })} />
+      ) : (
+        <Workspace sandbox={session.sandbox} config={config} onGone={() => setSession({ state: "none" })} />
+      )}
+    </Suspense>
+  );
 }
