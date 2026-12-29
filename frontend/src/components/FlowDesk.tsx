@@ -7,9 +7,7 @@ import { Inspector } from "./Inspector";
 import { WorkflowGraph } from "./WorkflowGraph";
 
 type Props = {
-  emails: EmailSummary[];
-  focused: number | null;
-  onFocus: (emailId: number) => void;
+  email: EmailSummary | undefined; // the email shown, picked in the company inbox
   events: WorkflowEvent[];
   historySeq: number;
 };
@@ -21,7 +19,8 @@ function offset(event: WorkflowEvent, first: WorkflowEvent | undefined): string 
   return `+${String(minutes).padStart(2, "0")}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
 }
 
-export function FlowDesk({ emails, focused, onFocus, events, historySeq }: Props) {
+export function FlowDesk({ email, events, historySeq }: Props) {
+  const focused = email?.email_id ?? null;
   const status = runStatus(events);
   const [inspected, setInspected] = useState<string | null>(null);
   const log = useRef<HTMLOListElement>(null);
@@ -39,14 +38,10 @@ export function FlowDesk({ emails, focused, onFocus, events, historySeq }: Props
           <i />
           <span>{status.text}</span>
         </div>
-        {emails.length > 1 && (
-          <select className="pick" value={focused ?? ""} onChange={(e) => onFocus(Number(e.target.value))} aria-label="Email shown">
-            {emails.map((email) => (
-              <option key={email.email_id} value={email.email_id}>
-                #{email.email_id} · {email.subject ?? "(no subject)"}
-              </option>
-            ))}
-          </select>
+        {email && (
+          <span className="shown" title={email.subject ?? undefined}>
+            #{email.email_id} · {email.subject ?? "(no subject)"}
+          </span>
         )}
       </header>
       {/* keyed by email: switching email resets the envelope instead of flying it across */}
@@ -67,7 +62,7 @@ export function FlowDesk({ emails, focused, onFocus, events, historySeq }: Props
       </div>
       <div className="below">
         <ol className="log" ref={log} aria-label="Event log">
-          {events.length === 0 && <li className="empty-log">No events yet. Send an email from the client mailbox.</li>}
+          {events.length === 0 && <li className="empty-log">No events yet. Send an email from the client mailbox, or pick one in the inbox.</li>}
           {events.map((event) => {
             const info = stepInfo(event.node);
             const tool = event.type === "tool_call";
