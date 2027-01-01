@@ -17,6 +17,7 @@ from orderdesk.domain.reply import ReplyDraft
 from orderdesk.intake.repository import load_email_context
 from orderdesk.jobs.queue import DEFAULT_MAX_ATTEMPTS, PROCESS_EMAIL, Job, claim, mark_done, mark_failed, postpone
 from orderdesk.llm.client import DailyLimitReached
+from orderdesk.observability.ids import add_ids, bind_ids
 from orderdesk.services.quotas import next_utc_midnight
 from orderdesk.services.review import as_model, pending_interrupt
 from orderdesk.tracing import workflow_trace
@@ -80,7 +81,7 @@ def make_tenant_process_email(
         config = {
             "configurable": {"thread_id": run.thread_id},
             "run_name": "orderdesk_workflow",
-            "metadata": {"tenant_id": job.tenant_id, "email_id": job.email_id},
+            "metadata": {"tenant_id": job.tenant_id, "email_id": job.email_id, "job_id": job.id},
         }
         snapshot = graph.get_state(config)
         if any(task.interrupts for task in snapshot.tasks):  # paused by an earlier attempt that then crashed
@@ -91,8 +92,9 @@ def make_tenant_process_email(
 
         run_id = uuid4()  # a new run, even on a retry: LangSmith run ids must be unique
         set_trace_id(conn, job.tenant_id, job.email_id, run_id)  # saved first: survives a crash after the pause
+        add_ids(trace_id=str(run_id))  # an error report can then open this run in LangSmith
         config["run_id"] = run_id
-        config["metadata"] = {"tenant_id": job.tenant_id, "email_id": job.email_id, "trace_id": str(run_id)}
+        config["metadata"] = {**config["metadata"], "trace_id": str(run_id)}
         sink = events.make_sink(conn, job.tenant_id, job.email_id)
         try:
             with workflow_trace(tracing_client):
@@ -123,6 +125,12 @@ def run_one(
     job = claim(conn, worker_name, tenant_ids=tenant_ids)
     if job is None:
         return False
+    with bind_ids(tenant_id=job.tenant_id, email_id=job.email_id, job_id=job.id):  # on every report from this job
+        _run_job(conn, job, handlers)
+    return True
+
+
+def _run_job(conn: psycopg.Connection, job: Job, handlers: dict[str, Handler]) -> None:
     try:
         handler = handlers.get(job.kind)
         if handler is None:
@@ -134,18 +142,22 @@ def run_one(
         log.warning("tenant %s email %s postponed until %s (daily LLM limit)", job.tenant_id, job.email_id, until)
     except Exception as error:  # noqa: BLE001 - any failure is recorded on the job, the worker keeps going
         status = mark_failed(conn, job, f"{type(error).__name__}: {error}")
-        log.warning(
+        # A retry is routine (a provider timed out): a warning. No attempt left: an email a person must look at,
+        # so an ERROR with its traceback, which the error tracker reports (once per email, not once per attempt).
+        level = logging.ERROR if status == "failed" else logging.WARNING
+        log.log(
+            level,
             "tenant %s email %s failed (attempt %s), status %s (%s)",
             job.tenant_id,
             job.email_id,
             job.attempts,
             status,
             type(error).__name__,
+            exc_info=level == logging.ERROR,
         )
     else:
         mark_done(conn, job.id)
         log.info("tenant %s email %s status done", job.tenant_id, job.email_id)
-    return True
 
 
 class Every:

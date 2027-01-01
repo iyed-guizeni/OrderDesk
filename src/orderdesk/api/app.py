@@ -43,6 +43,7 @@ from orderdesk.db.tenants import Tenant
 from orderdesk.domain.pack import BusinessPack
 from orderdesk.intake.service import ingest_email
 from orderdesk.llm.client import AllProvidersFailed, DailyLimitReached
+from orderdesk.observability.ids import add_ids, open_request_scope
 from orderdesk.profiles.packs import get_pack
 from orderdesk.profiles.personas import DEMO_PERSONAS
 from orderdesk.services.quotas import IpHasher, llm_budget_left, utc_day
@@ -119,6 +120,7 @@ def current_sandbox(
     tenant = _session_tenant(request, conn, context.clock())
     if tenant is None:
         raise HTTPException(status_code=401, detail="no sandbox for this browser, or it expired: create one")
+    add_ids(tenant_id=tenant.id)  # on every error report and log line of this request
     # Row-Level Security: from here on, this request's connection sees only this sandbox's rows (migration 0015).
     # FastAPI gives the endpoint this same connection (dependencies are cached per request).
     scope_to_tenant(conn, tenant.id)
@@ -126,6 +128,15 @@ def current_sandbox(
 
 
 Sandbox = Annotated[Tenant, Depends(current_sandbox)]
+
+
+def _email_id(email_id: int) -> int:
+    """The email in the URL, added to this request's IDs (a plain int for the endpoint)."""
+    add_ids(email_id=email_id)
+    return email_id
+
+
+EmailId = Annotated[int, Depends(_email_id)]
 
 
 def _set_cookie(response: Response, token: str, max_age: int) -> None:
@@ -225,6 +236,7 @@ def create(
         context.sandbox_hours,
         token_hash=hash_token(token),
     )
+    add_ids(tenant_id=tenant.id)
     _set_cookie(response, token, int(timedelta(hours=context.sandbox_hours).total_seconds()))
     return _sandbox_out(tenant)
 
@@ -302,6 +314,7 @@ def send_email(
             raise HTTPException(status_code=422, detail="the sender must be one of the sandbox's clients")
         raw = build_eml(pack, customer.name, body.sender, body.subject, body.body, now)
     result = ingest_email(conn, context.storage, tenant.id, raw)
+    add_ids(email_id=result.email_id)
     if result.status == "rejected":
         raise HTTPException(status_code=422, detail="the email could not be read")
     return {"email_id": result.email_id, "status": result.status}
@@ -322,7 +335,7 @@ def reviews(tenant: Sandbox, conn: Conn) -> list[dict]:
 
 @router.get("/reviews/{email_id}")
 def review(
-    email_id: int,
+    email_id: EmailId,
     tenant: Sandbox,
     conn: Conn,
     context: Ctx,
@@ -346,7 +359,7 @@ def review(
 
 
 @router.get("/reviews/{email_id}/audit")
-def review_audit(email_id: int, tenant: Sandbox, conn: Conn) -> list[dict]:
+def review_audit(email_id: EmailId, tenant: Sandbox, conn: Conn) -> list[dict]:
     """Who submitted, approved, rejected or was refused, and when (the audit trail of one email)."""
     return [event.model_dump() for event in audit.list_for_email(conn, tenant.id, email_id)]
 
@@ -366,7 +379,7 @@ def _decide_review(conn: psycopg.Connection, context: ApiContext, tenant: Tenant
 
 @router.post("/reviews/{email_id}/approve")
 def approve(
-    email_id: int,
+    email_id: EmailId,
     body: ApproveIn,
     tenant: Sandbox,
     conn: Conn,
@@ -377,7 +390,7 @@ def approve(
 
 @router.post("/reviews/{email_id}/submit")
 def submit(
-    email_id: int,
+    email_id: EmailId,
     body: ApproveIn,
     tenant: Sandbox,
     conn: Conn,
@@ -394,7 +407,7 @@ def _changes_decision(action: str, body: ApproveIn) -> dict:
 
 @router.post("/reviews/{email_id}/reject")
 def reject(
-    email_id: int,
+    email_id: EmailId,
     body: RejectIn,
     tenant: Sandbox,
     conn: Conn,
@@ -413,7 +426,7 @@ def replies(tenant: Sandbox, conn: Conn) -> list[dict]:
 
 @router.get("/replies/{email_id}")
 def reply(
-    email_id: int,
+    email_id: EmailId,
     tenant: Sandbox,
     conn: Conn,
 ) -> dict:
@@ -438,7 +451,7 @@ def _decide_reply(conn: psycopg.Connection, context: ApiContext, tenant: Tenant,
 
 @router.post("/replies/{email_id}/send")
 def send_reply(
-    email_id: int,
+    email_id: EmailId,
     body: SendReplyIn,
     tenant: Sandbox,
     conn: Conn,
@@ -452,7 +465,7 @@ def send_reply(
 
 @router.post("/replies/{email_id}/discard")
 def discard_reply(
-    email_id: int,
+    email_id: EmailId,
     body: DiscardReplyIn,
     tenant: Sandbox,
     conn: Conn,
@@ -513,11 +526,35 @@ def _llm_limit(_request: Request, _error: DailyLimitReached) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": "the demo is busy today: come back tomorrow"})
 
 
+class RequestIds:
+    """Give each HTTP request its IDs scope (observability step 0) and send the request id back as X-Request-ID.
+
+    Plain ASGI rather than @app.middleware("http"): it never touches the response body, so the SSE stream flows
+    through it untouched."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request_id = open_request_scope()
+
+        async def send_with_id(message) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [*message.get("headers", []), (b"x-request-id", request_id.encode())]
+            await send(message)
+
+        await self.app(scope, receive, send_with_id)
+
+
 def create_app(context: ApiContext) -> FastAPI:
     if context.settings.erp_backend != "demo":
         raise RuntimeError("the visitor API serves sandboxes only: set ERP_BACKEND=demo (ADR 34)")
     app = FastAPI(title="OrderDesk demo API")
     app.state.context = context
+    app.add_middleware(RequestIds)
     app.include_router(router)
     if context.frontend_dir is not None:
         # Production (one container): the API also hands out the built page (`npm run build` → frontend/dist).
