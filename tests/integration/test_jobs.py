@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 import psycopg
@@ -7,6 +8,7 @@ from orderdesk.db.connection import connect
 from orderdesk.intake.service import ingest_email
 from orderdesk.jobs.queue import Job, claim, enqueue, retry_delay
 from orderdesk.jobs.worker import HANDLERS, run_one, run_until_empty
+from orderdesk.observability.ids import current_ids
 from orderdesk.storage import LocalStorage
 from tests.integration.helpers import FIXTURES, OTHER_TEST_TENANT, TEST_TENANT, TEST_TENANTS, fixture_bytes
 
@@ -113,6 +115,39 @@ def test_failing_job_is_retried_then_marked_failed(conn: psycopg.Connection, sto
     assert job_rows(conn) == [("failed", 3)]  # gave up after 3 attempts
     error = conn.execute("SELECT last_error FROM jobs WHERE tenant_id = %s", (TEST_TENANT,)).fetchone()
     assert error == ("RuntimeError: Odoo is down",)
+
+
+def test_a_job_runs_with_its_ids(conn: psycopg.Connection, storage: LocalStorage) -> None:
+    ingest_email(conn, storage, TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))
+    seen: list[dict] = []
+
+    def remember_ids(_conn: psycopg.Connection, job: Job) -> None:
+        seen.append({**current_ids(), "expected": (job.tenant_id, job.email_id, job.id)})
+
+    assert run_one(conn, "worker-A", {**HANDLERS, "process_email": remember_ids}, ONLY_TEST)
+
+    [ids] = seen
+    assert (ids["tenant_id"], ids["email_id"], ids["job_id"]) == ids["expected"]
+    assert current_ids() == {}  # closed with the job
+
+
+def test_only_the_last_failed_attempt_is_an_error(
+    conn: psycopg.Connection, storage: LocalStorage, caplog: pytest.LogCaptureFixture
+) -> None:
+    ingest_email(conn, storage, TEST_TENANT, fixture_bytes("02_garage_dubois_order_no_po.eml"))
+
+    def always_fails(_conn: psycopg.Connection, _job: Job) -> None:
+        raise RuntimeError("Odoo is down")
+
+    handlers = {**HANDLERS, "process_email": always_fails}
+    with caplog.at_level(logging.WARNING, logger="orderdesk.jobs.worker"):
+        for _ in range(3):
+            make_retries_available_now(conn)
+            run_one(conn, "worker-A", handlers, ONLY_TEST)
+
+    levels = [record.levelno for record in caplog.records if "failed (attempt" in record.getMessage()]
+    assert levels == [logging.WARNING, logging.WARNING, logging.ERROR]  # retries are routine; a lost email is not
+    assert caplog.records[-1].exc_info is not None  # the traceback goes with it, for the error tracker
 
 
 def test_retry_delay_grows() -> None:
