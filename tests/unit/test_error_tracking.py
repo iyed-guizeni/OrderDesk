@@ -29,7 +29,8 @@ def reports():
     assert init_error_tracking("worker", dsn=FAKE_DSN, transport=transport)
     yield transport
     sentry_sdk.get_client().close()
-    sentry_sdk.init()  # back to a client that sends nothing, for the other tests
+    # Back to a client that sends nothing. dsn="" on purpose: with no dsn, the SDK reads SENTRY_DSN from the env.
+    sentry_sdk.init(dsn="")
 
 
 def test_off_without_a_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
