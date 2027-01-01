@@ -6,6 +6,8 @@ python scripts/run_workers.py --tenant 1003 --tenant 1004   # only these tenants
 
 While it runs, it also deletes expired sandboxes and old usage counters once an hour (demo ERP only), the same
 cleanup as `scripts/sandbox.py delete-expired`: a hosted container has no cron to run that command.
+
+SENTRY_DSN set: an email that has used all its attempts is reported to Sentry (see orderdesk/observability/errors.py).
 """
 
 import argparse
@@ -27,6 +29,7 @@ from orderdesk.jobs.worker import (
     run_forever,
     run_until_empty,
 )
+from orderdesk.observability.errors import init_error_tracking
 from orderdesk.profiles.packs import get_pack
 from orderdesk.services.sandbox import clean_up
 from orderdesk.storage import LocalStorage
@@ -44,6 +47,8 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings()
+    if init_error_tracking("worker"):  # only when SENTRY_DSN is set
+        logging.info("error tracking on")
     worker_name = default_worker_name()
     storage = LocalStorage(settings.storage_dir)
     checkpointer = open_checkpointer(settings.database_url)

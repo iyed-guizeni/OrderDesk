@@ -15,6 +15,7 @@ from orderdesk.domain.orders import ClientOrder
 from orderdesk.domain.quotation import QuotationLine, QuotationRequest, orderdesk_origin
 from orderdesk.workflow.graph import build_graph
 from orderdesk.workflow.state import WorkflowState
+from orderdesk.workflow.validate import utc_today
 from orderdesk.workflow.write_draft import after_write_draft, make_write_draft_node
 from tests.factories import make_email
 from tests.fakes import FakeLLM, FakeStorage
@@ -144,8 +145,12 @@ def _graph(catalogue: MemoryCatalogue, po: str | None):
 
 
 def _two_waiting_emails(po: str | None):
-    """Emails A and B with the same order both arrive and wait for review before anyone approves."""
-    catalogue = MemoryCatalogue([TAP, COLUMN], {SENDER: CUSTOMER}, today=lambda: TODAY)
+    """Emails A and B with the same order both arrive and wait for review before anyone approves.
+
+    The whole graph reads the real date (build_graph takes no clock), so the catalogue must date its drafts with the
+    same clock: a fixed TODAY makes DRAFT-0001 look days old once the calendar moves on, and the duplicate is missed.
+    """
+    catalogue = MemoryCatalogue([TAP, COLUMN], {SENDER: CUSTOMER}, today=utc_today)
     graph = _graph(catalogue, po)
     a = {"configurable": {"thread_id": "email-a"}}
     b = {"configurable": {"thread_id": "email-b"}}
@@ -197,7 +202,7 @@ def test_same_lines_without_a_po_ask_once_then_the_reviewer_decides() -> None:
 
 
 def test_validate_already_warns_when_the_first_order_was_written() -> None:
-    catalogue = MemoryCatalogue([TAP, COLUMN], {SENDER: CUSTOMER}, today=lambda: TODAY)
+    catalogue = MemoryCatalogue([TAP, COLUMN], {SENDER: CUSTOMER}, today=utc_today)  # same clock as the graph
     graph = _graph(catalogue, po="DUR-1203")
     a = {"configurable": {"thread_id": "email-a"}}
     graph.invoke({"email": make_email(email_id=1, sender=SENDER)}, a)
