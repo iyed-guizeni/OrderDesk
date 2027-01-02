@@ -146,6 +146,7 @@ export type WorkflowEventType =
   | "node_failed"
   | "waiting"
   | "tool_call"
+  | "llm_call"
   | "finished"
   | "failed";
 

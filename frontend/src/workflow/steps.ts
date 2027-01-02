@@ -157,6 +157,20 @@ function toolText(f: Record<string, unknown>): string {
   return `${f.tool}(${args}) → ${f.result}`;
 }
 
+/** One model call: provider, model, time, tokens, and how it was served. */
+export function llmCallText(f: Record<string, unknown>): string {
+  const attempts = Number(f.attempts ?? 1);
+  if (f.ok === false) return `No model answered (${attempts} attempt${attempts === 1 ? "" : "s"})`;
+  const parts = [String(f.provider), String(f.model)];
+  if (typeof f.ms === "number") parts.push(`${(f.ms / 1000).toFixed(1)} s`);
+  if (typeof f.tokens_in === "number" && typeof f.tokens_out === "number") {
+    parts.push(`${(f.tokens_in + f.tokens_out).toLocaleString("en-US")} tokens`);
+  }
+  if (f.fallback === true) parts.push("fallback");
+  else if (attempts > 1) parts.push(`${attempts} attempts`);
+  return parts.join(" · ");
+}
+
 /** One log line per event. */
 export function describe(event: WorkflowEvent): string {
   const f = event.facts ?? {};
@@ -171,6 +185,8 @@ export function describe(event: WorkflowEvent): string {
       return waitingText(f);
     case "tool_call":
       return toolText(f);
+    case "llm_call":
+      return `Model call: ${llmCallText(f)}`;
     case "finished":
       return "Workflow finished";
     case "failed":

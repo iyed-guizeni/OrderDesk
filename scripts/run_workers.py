@@ -89,9 +89,10 @@ def main() -> None:
                     def cleanup() -> None:
                         done = clean_up(conn, checkpointer, datetime.now(UTC))
                         logging.info(
-                            "cleanup: %d expired sandbox(es), %d old usage counter(s)",
+                            "cleanup: %d expired sandbox(es), %d old usage counter(s), %d old LLM call(s)",
                             len(done.sandboxes),
                             done.old_counters,
+                            done.old_llm_calls,
                         )
 
                     chores.append(Every(CLEANUP_EVERY_SECONDS, cleanup))

@@ -13,7 +13,14 @@ from orderdesk.domain.handoff import HandoffNote
 from orderdesk.domain.orders import OrderChanges
 from orderdesk.domain.reply import ReplyText
 from orderdesk.domain.resolution import CandidateChoice
-from orderdesk.llm.client import ChatLike, LlmBudget, ToolBindable, make_fallback_chat, make_fallback_llm
+from orderdesk.llm.client import (
+    ChatLike,
+    LlmBudget,
+    LlmCallListener,
+    ToolBindable,
+    make_fallback_chat,
+    make_fallback_llm,
+)
 from orderdesk.storage import Storage
 from orderdesk.workflow.graph import build_graph
 
@@ -39,15 +46,18 @@ class AppLlms:
     changes: ChatLike
 
 
-def make_app_llms(llm_budget: LlmBudget | None = None) -> AppLlms:
+def make_app_llms(llm_budget: LlmBudget | None = None, on_call: LlmCallListener | None = None) -> AppLlms:
+    def structured(schema: type, task: str) -> ChatLike:
+        return make_fallback_llm(PROVIDER_CHAIN, schema, llm_budget, task=task, on_call=on_call)
+
     return AppLlms(
-        classify=make_fallback_llm(PROVIDER_CHAIN, EmailClassification, llm_budget),
-        extract=make_fallback_llm(PROVIDER_CHAIN, ExtractedOrder, llm_budget),
-        choose=make_fallback_llm(PROVIDER_CHAIN, CandidateChoice, llm_budget),
-        agent=make_fallback_chat(PROVIDER_CHAIN, llm_budget),
-        reply=make_fallback_llm(PROVIDER_CHAIN, ReplyText, llm_budget),
-        handoff=make_fallback_llm(PROVIDER_CHAIN, HandoffNote, llm_budget),
-        changes=make_fallback_llm(PROVIDER_CHAIN, OrderChanges, llm_budget),
+        classify=structured(EmailClassification, "classify"),
+        extract=structured(ExtractedOrder, "extract"),
+        choose=structured(CandidateChoice, "choose"),
+        agent=make_fallback_chat(PROVIDER_CHAIN, llm_budget, task="agent", on_call=on_call),
+        reply=structured(ReplyText, "reply"),
+        handoff=structured(HandoffNote, "handoff"),
+        changes=structured(OrderChanges, "changes"),
     )
 
 

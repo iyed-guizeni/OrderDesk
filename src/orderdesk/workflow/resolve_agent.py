@@ -20,8 +20,9 @@ from orderdesk.domain.catalogue import Customer
 from orderdesk.domain.extraction import ExtractedLine
 from orderdesk.domain.resolution import LineResolution
 from orderdesk.llm.client import AllProvidersFailed, ToolBindable
+from orderdesk.observability.ids import bind_ids, current_ids
 from orderdesk.prompts.resolver_agent import build_system_prompt, build_user_prompt
-from orderdesk.workflow.events import TOOL_CALL, stream_writer
+from orderdesk.workflow.events import TOOL_CALL, llm_calls_reported_to, stream_writer
 from orderdesk.workflow.state import WorkflowState
 
 log = logging.getLogger(__name__)
@@ -110,6 +111,7 @@ def make_resolve_agent_node(
         # from inside it: the agent still runs in its fresh context, only the short write steps back.
         write = stream_writer()
         node_context = contextvars.copy_context()
+        node_ids = current_ids()
 
         def listener_for(line_index: int) -> ToolCallListener:
             def report(call: ToolCallReport) -> None:
@@ -123,12 +125,19 @@ def make_resolve_agent_node(
                     "call": call.model_calls,
                     "max_calls": MAX_MODEL_CALLS,
                 }
-                node_context.run(write, message)
+                write_from_node(message)
 
             return report
 
+        def write_from_node(message: dict) -> None:
+            node_context.run(write, message)
+
         def run_lines() -> list[LineResolution]:
-            with tracing_context(enabled=agent_tracing(), metadata=ids):
+            with (
+                bind_ids(**node_ids),
+                llm_calls_reported_to(write_from_node, "resolve_agent"),
+                tracing_context(enabled=agent_tracing(), metadata=ids),
+            ):
                 return [
                     agent_line(
                         llm,

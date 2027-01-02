@@ -12,7 +12,9 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict
 
-EventType = Literal["node_started", "node_finished", "node_failed", "tool_call", "waiting", "finished", "failed"]
+EventType = Literal[
+    "node_started", "node_finished", "node_failed", "tool_call", "llm_call", "waiting", "finished", "failed"
+]
 EVENTS_LOCK = 7_310_002  # first key of pg_advisory_xact_lock(key, tenant_id); 7_310_001 is the migrations lock
 EVENTS_PAGE = 200
 

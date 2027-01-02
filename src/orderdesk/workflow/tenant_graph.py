@@ -16,10 +16,12 @@ from orderdesk.catalogue.backends import ErpBackend, open_erp_backend
 from orderdesk.config import Settings
 from orderdesk.db import tenants
 from orderdesk.db.product_synonyms import PostgresSynonyms
+from orderdesk.observability.llm_calls import all_of, make_llm_call_recorder
 from orderdesk.profiles.packs import get_pack
 from orderdesk.services.quotas import make_llm_budget
 from orderdesk.storage import Storage
 from orderdesk.workflow.app import build_app_graph, make_app_llms
+from orderdesk.workflow.events import report_llm_call
 
 GRAPH_CACHE_SIZE = 32
 
@@ -45,7 +47,10 @@ def tenant_pack_name(conn: psycopg.Connection, tenant_id: int, default_pack: str
 def make_graph_opener(settings: Settings, storage: Storage, checkpointer: BaseCheckpointSaver) -> GraphOpener:
     """Every graph it opens counts its LLM calls against the global daily cap (settings.llm_calls_per_day).
     The model clients are built once here and shared by every tenant's graph."""
-    llms = make_app_llms(make_llm_budget(settings.database_url, settings.llm_calls_per_day))
+    llms = make_app_llms(
+        make_llm_budget(settings.database_url, settings.llm_calls_per_day),
+        on_call=all_of([make_llm_call_recorder(settings.database_url), report_llm_call]),
+    )
 
     def open_graph(conn: psycopg.Connection, tenant_id: int) -> TenantGraph:
         backend = open_erp_backend(settings, conn, tenant_id)
