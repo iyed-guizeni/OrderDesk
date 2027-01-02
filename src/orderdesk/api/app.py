@@ -4,6 +4,8 @@ Security rule: the tenant comes ONLY from the session cookie, never from the URL
 Endpoints are plain `def`: FastAPI runs them in a thread pool, so blocking database and LLM calls are fine.
 """
 
+import logging
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -59,6 +61,8 @@ from orderdesk.services.sandbox import (
 )
 from orderdesk.storage import Storage
 from orderdesk.workflow.tenant_graph import GraphOpener
+
+log = logging.getLogger(__name__)
 
 SANDBOX_NAME = "Sandbox"
 ERP_LIST_LIMIT = 50
@@ -526,11 +530,19 @@ def _llm_limit(_request: Request, _error: DailyLimitReached) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": "the demo is busy today: come back tomorrow"})
 
 
+NOT_LOGGED = frozenset({"/api/health"})  # Render and the keep-alive ping call it every few seconds
+
+
 class RequestIds:
-    """Give each HTTP request its IDs scope (observability step 0) and send the request id back as X-Request-ID.
+    """Give each HTTP request its IDs scope (observability step 0), send the request id back as X-Request-ID, and
+    log one line per API request (step A1).
+
+    The line replaces uvicorn's access log (off in run_api.py), which writes the visitor's IP: ours has the method,
+    the path (never the query string), the status and the time taken, plus the IDs. Only /api/ paths: the page's
+    files are not worth a line each.
 
     Plain ASGI rather than @app.middleware("http"): it never touches the response body, so the SSE stream flows
-    through it untouched."""
+    through it untouched (its line comes when the stream ends)."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -540,13 +552,28 @@ class RequestIds:
             await self.app(scope, receive, send)
             return
         request_id = open_request_scope()
+        start = time.perf_counter()
+        status = 500  # if the app crashes before answering, the server error page says 500
 
         async def send_with_id(message) -> None:
+            nonlocal status
             if message["type"] == "http.response.start":
+                status = message["status"]
                 message["headers"] = [*message.get("headers", []), (b"x-request-id", request_id.encode())]
             await send(message)
 
-        await self.app(scope, receive, send_with_id)
+        try:
+            await self.app(scope, receive, send_with_id)
+        finally:
+            path = scope["path"]
+            if path.startswith("/api/") and path not in NOT_LOGGED:
+                fields = {
+                    "method": scope["method"],
+                    "path": path,
+                    "status": status,
+                    "ms": round((time.perf_counter() - start) * 1000),
+                }
+                log.info("%s %s %s", scope["method"], path, status, extra={"fields": fields})
 
 
 def create_app(context: ApiContext) -> FastAPI:

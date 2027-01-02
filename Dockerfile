@@ -93,6 +93,7 @@ COPY --from=frontend /app/frontend/dist ./frontend/dist
 #   FORWARDED_ALLOW_IPS: read by uvicorn. The private networks of the host's proxies are trusted to say the
 #     visitor's IP (X-Forwarded-For); uvicorn takes the last address added by a proxy outside them, which a
 #     visitor cannot fake. To check after the first deploy (step 6): the per-IP limit must see real IPs.
+#   LOG_FORMAT=json: one JSON object per log line, with the shared IDs (observability step A1).
 #   PGDATA: where the start script creates the built-in database (PC and CI; wiped at each restart).
 #     APP_DATABASE_URL points to it. Online, Render's settings replace it with the Supabase address, and the
 #     start script then skips the built-in Postgres.
@@ -103,6 +104,7 @@ ENV PYTHONPATH=/app/src \
     FRONTEND_DIR=/app/frontend/dist \
     FORWARDED_ALLOW_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 \
     ERP_BACKEND=demo \
+    LOG_FORMAT=json \
     PGDATA=/home/app/pgdata \
     STORAGE_DIR=/home/app/storage \
     APP_DATABASE_URL=postgresql://app@127.0.0.1:5432/orderdesk
