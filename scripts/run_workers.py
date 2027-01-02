@@ -30,6 +30,7 @@ from orderdesk.jobs.worker import (
     run_until_empty,
 )
 from orderdesk.observability.errors import init_error_tracking
+from orderdesk.observability.logs import setup_logging
 from orderdesk.profiles.packs import get_pack
 from orderdesk.services.sandbox import clean_up
 from orderdesk.storage import LocalStorage
@@ -45,7 +46,7 @@ def main() -> None:
     parser.add_argument("--tenant", type=int, action="append", help="only these tenants (repeatable)")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    setup_logging("worker")  # JSON lines with the IDs when LOG_FORMAT=json (the container)
     settings = load_settings()
     if init_error_tracking("worker"):  # only when SENTRY_DSN is set
         logging.info("error tracking on")
