@@ -13,6 +13,7 @@ In the container (Render, or `docker run` on a PC), env vars change these things
                        Default 127.0.0.1 = trust nobody else, so a visitor cannot fake their IP.
   SENTRY_DSN           error tracking (Sentry) on; unset = off, nothing is sent (local dev, tests)
   SENTRY_ENVIRONMENT   the environment name in Sentry (default "production")
+  LOG_FORMAT=json      one JSON object per log line, with the IDs (set in the Dockerfile); default: text
 """
 
 import argparse
@@ -28,6 +29,7 @@ from orderdesk.api.captcha import make_captcha_check
 from orderdesk.config import load_settings
 from orderdesk.db.checkpointer import open_checkpointer
 from orderdesk.observability.errors import init_error_tracking
+from orderdesk.observability.logs import setup_logging
 from orderdesk.profiles.packs import DEFAULT_PACK, PACKS, get_pack
 from orderdesk.services.quotas import IpHasher
 from orderdesk.storage import LocalStorage
@@ -45,7 +47,7 @@ def main() -> None:
     if args.frontend_dir is not None and not (args.frontend_dir / "index.html").is_file():
         parser.error(f"no index.html in {args.frontend_dir}: run `npm run build` in frontend/ first")
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    setup_logging("api")  # JSON lines with the IDs when LOG_FORMAT=json (the container)
     settings = load_settings()
     if init_error_tracking("api"):  # only when SENTRY_DSN is set
         logging.info("error tracking on")  # once, at start-up (ADR 28)
@@ -65,7 +67,9 @@ def main() -> None:
             frontend_dir=args.frontend_dir,
             version=os.environ.get("RENDER_GIT_COMMIT") or None,
         )
-        uvicorn.run(create_app(context), host=args.host, port=args.port)
+        # log_config=None: uvicorn's lines go through our format; access_log=False: its access line holds the
+        # visitor's IP. RequestIds logs each API request instead, without it.
+        uvicorn.run(create_app(context), host=args.host, port=args.port, log_config=None, access_log=False)
     finally:
         checkpointer.conn.close()
         if tracing_client is not None:
