@@ -5,13 +5,14 @@ Rules:
 - permanent error (wrong key, unknown model)           -> next provider at once (retrying would fail again)
 """
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class DailyLimitReached(AllProvidersFailed):
 
 
 LlmBudget = Callable[[], bool]  # True: this call may go ahead (and is counted)
+PROMPT_SHA_CHARS = 12
 
 
 # sorting errors
@@ -105,6 +107,56 @@ class CallRecord:
     errors: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class LlmCall:
+    """One logical LLM call, for monitoring: names and numbers only, never prompts, answers or error text."""
+
+    task: str
+    provider: str | None
+    model: str | None
+    ok: bool
+    attempts: int
+    fallback: bool
+    ms: int
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    prompt_sha: str | None = None
+
+
+LlmCallListener = Callable[[LlmCall], None]
+
+
+def prompt_sha(messages: Sequence[BaseMessage]) -> str | None:
+    """Short hash of the system prompt: identifies the prompt version without storing it."""
+    for message in messages:
+        if isinstance(message, SystemMessage):
+            return hashlib.sha256(str(message.content).encode()).hexdigest()[:PROMPT_SHA_CHARS]
+    return None
+
+
+def _unwrap(answer: Any) -> tuple[Any, AIMessage | None]:
+    """The parsed answer and the provider's raw message (which carries token usage), for both kinds of model."""
+    if isinstance(answer, dict) and "parsed" in answer and "raw" in answer:
+        error = answer.get("parsing_error")
+        if error is not None:
+            raise InvalidAnswer(f"the structured answer could not be parsed ({type(error).__name__})")
+        raw = answer["raw"]
+        return answer["parsed"], raw if isinstance(raw, AIMessage) else None
+    return answer, answer if isinstance(answer, AIMessage) else None
+
+
+def _tokens(raw: AIMessage | None) -> tuple[int | None, int | None]:
+    usage = getattr(raw, "usage_metadata", None) or {}
+    return usage.get("input_tokens"), usage.get("output_tokens")
+
+
+def _split_name(name: str | None) -> tuple[str | None, str | None]:
+    if name is None:
+        return None, None
+    provider, _, model = name.partition(":")
+    return provider, model or None
+
+
 class FallbackLLM:
     """A ChatLike that tries each provider in order. Nodes use it exactly like one model."""
 
@@ -114,6 +166,9 @@ class FallbackLLM:
         schema: type[BaseModel],
         sleep: Callable[[float], None] = time.sleep,
         budget: LlmBudget | None = None,
+        *,
+        task: str = "llm",
+        on_call: LlmCallListener | None = None,
     ) -> None:
         if not providers:
             raise ValueError("FallbackLLM needs at least one provider")
@@ -121,6 +176,8 @@ class FallbackLLM:
         self.schema = schema
         self.sleep = sleep  # replaced by a no-op in tests, so they do not wait
         self.budget = budget  # None: no cap (tests, Studio, evals)
+        self.task = task
+        self.on_call = on_call
         self.last_call = CallRecord()
 
     def invoke(self, messages: Sequence[BaseMessage], /) -> Any:
@@ -133,7 +190,7 @@ class FallbackLLM:
             for attempt in range(1, ATTEMPTS_PER_PROVIDER + 1):
                 record.attempts += 1
                 try:
-                    answer = provider.llm.invoke(messages)
+                    answer, raw = _unwrap(provider.llm.invoke(messages))
                     if not isinstance(answer, self.schema):
                         raise InvalidAnswer(f"expected {self.schema.__name__}, got {type(answer).__name__}")
                 except Exception as error:
@@ -149,15 +206,46 @@ class FallbackLLM:
                 record.provider = provider.name
                 record.seconds = round(time.perf_counter() - start, 2)
                 self.last_call = record
+                self._report(record, start, messages, ok=True, tokens=_tokens(raw))
                 return answer
         record.seconds = round(time.perf_counter() - start, 2)
         self.last_call = record
+        self._report(record, start, messages, ok=False, tokens=(None, None))
         raise AllProvidersFailed(record.errors)
+
+    def _report(
+        self,
+        record: CallRecord,
+        start: float,
+        messages: Sequence[BaseMessage],
+        *,
+        ok: bool,
+        tokens: tuple[int | None, int | None],
+    ) -> None:
+        if self.on_call is None:
+            return
+        provider, model = _split_name(record.provider)
+        call = LlmCall(
+            task=self.task,
+            provider=provider,
+            model=model,
+            ok=ok,
+            attempts=record.attempts,
+            fallback=ok and record.provider != self.providers[0].name,
+            ms=round((time.perf_counter() - start) * 1000),
+            tokens_in=tokens[0],
+            tokens_out=tokens[1],
+            prompt_sha=prompt_sha(messages),
+        )
+        try:
+            self.on_call(call)
+        except Exception as error:  # noqa: BLE001
+            log.warning("LLM call listener failed (%s)", type(error).__name__)
 
     def bind_tools(self, tools: Sequence[Any], /) -> "FallbackLLM":
         """The same providers with these tools bound. A new FallbackLLM: the original stays without tools."""
         providers = [Provider(p.name, p.llm.bind_tools(list(tools))) for p in self.providers]
-        return FallbackLLM(providers, AIMessage, self.sleep, self.budget)
+        return FallbackLLM(providers, AIMessage, self.sleep, self.budget, task=self.task, on_call=self.on_call)
 
 
 #  real providers
@@ -209,18 +297,31 @@ def make_chat(provider: str, model: str) -> Any:
 
 
 def make_structured_llm(provider: str, model: str, schema: type[BaseModel]) -> ChatLike:
-    """One provider, answering with `schema`."""
-    return make_chat(provider, model).with_structured_output(schema, method="function_calling")
+    """One provider, answering with `schema`. include_raw keeps the provider's message, which carries token usage:
+    FallbackLLM unwraps it."""
+    return make_chat(provider, model).with_structured_output(schema, method="function_calling", include_raw=True)
 
 
 def make_fallback_llm(
-    chain: Sequence[tuple[str, str]], schema: type[BaseModel], budget: LlmBudget | None = None
+    chain: Sequence[tuple[str, str]],
+    schema: type[BaseModel],
+    budget: LlmBudget | None = None,
+    *,
+    task: str = "llm",
+    on_call: LlmCallListener | None = None,
 ) -> FallbackLLM:
     """chain: [("mistral", "mistral-small-latest"), ("groq", "llama-3.3-70b-versatile")]"""
     providers = [Provider(f"{p}:{m}", make_structured_llm(p, m, schema)) for p, m in chain]
-    return FallbackLLM(providers, schema, budget=budget)
+    return FallbackLLM(providers, schema, budget=budget, task=task, on_call=on_call)
 
 
-def make_fallback_chat(chain: Sequence[tuple[str, str]], budget: LlmBudget | None = None) -> FallbackLLM:
+def make_fallback_chat(
+    chain: Sequence[tuple[str, str]],
+    budget: LlmBudget | None = None,
+    *,
+    task: str = "agent",
+    on_call: LlmCallListener | None = None,
+) -> FallbackLLM:
     """Plain chat models, for agents: call .bind_tools(tools) per run (the tools are bound to one customer)."""
-    return FallbackLLM([Provider(f"{p}:{m}", make_chat(p, m)) for p, m in chain], AIMessage, budget=budget)
+    providers = [Provider(f"{p}:{m}", make_chat(p, m)) for p, m in chain]
+    return FallbackLLM(providers, AIMessage, budget=budget, task=task, on_call=on_call)

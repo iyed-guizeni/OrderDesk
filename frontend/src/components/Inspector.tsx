@@ -1,6 +1,6 @@
 import type { WorkflowEvent } from "../api/types";
 import { boxOf } from "../workflow/layout";
-import { KIND_TEXT, stepInfo } from "../workflow/steps";
+import { KIND_TEXT, llmCallText, stepInfo } from "../workflow/steps";
 
 const NOTES: Record<string, string> = {
   handoff:
@@ -32,9 +32,9 @@ export function Inspector({ box, events }: { box: string | null; events: Workflo
     );
   }
   const info = stepInfo(box);
-  const mine = events
-    .filter((event) => event.node !== null && boxOf(event.node) === box)
-    .map(({ type, node, facts, ms, at }) => ({ type, node, ...(ms !== null ? { ms } : {}), at, facts }));
+  const here = events.filter((event) => event.node !== null && boxOf(event.node) === box);
+  const modelCalls = here.filter((event) => event.type === "llm_call");
+  const mine = here.map(({ type, node, facts, ms, at }) => ({ type, node, ...(ms !== null ? { ms } : {}), at, facts }));
   return (
     <div className="insp">
       <h3 className={`k-${info.kind}`}>
@@ -43,6 +43,15 @@ export function Inspector({ box, events }: { box: string | null; events: Workflo
       </h3>
       <p>{KIND_TEXT[info.kind].desc}</p>
       {NOTES[box] && <p>{NOTES[box]}</p>}
+      {modelCalls.length > 0 && (
+        <ul className="model-calls" aria-label="Model calls">
+          {modelCalls.map((event) => (
+            <li key={event.seq} className={event.facts.ok === false ? "failed" : ""}>
+              {llmCallText(event.facts)}
+            </li>
+          ))}
+        </ul>
+      )}
       {mine.length ? <pre>{JSON.stringify(mine, null, 2)}</pre> : <p>Not reached in this run.</p>}
     </div>
   );

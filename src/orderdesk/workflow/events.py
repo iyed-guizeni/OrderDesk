@@ -2,22 +2,29 @@
 
 graph.stream(..., stream_mode=["tasks", "custom"]) tells us, as it happens:
   - "tasks":  a node started (the chunk has "input"), or finished (it has "result", "error", "interrupts");
-  - "custom": a message a node sent itself with get_stream_writer() (the agent's tool calls).
+  - "custom": a message a node sent itself with get_stream_writer() (agent tool calls, LLM calls).
 
 Facts are WHITELISTED here, per node: labels, counts, codes, totals. Never the email body, the sender's address,
 the client's own wording or an error message (it can contain anything): the events go to the browser.
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict
 from typing import Any
 
-from langgraph.config import get_stream_writer
+from langgraph.config import get_config, get_stream_writer
+
+from orderdesk.llm.client import LlmCall
 
 EventSink = Callable[..., None]  # sink(event_type, node=None, facts=None, ms=None)
 MAX_LISTED_LINES = 20
 MAX_TOOL_TEXT = 120
 TOOL_CALL = "tool_call"
+LLM_CALL = "llm_call"
+LLM_CALL_FACTS = ("task", "provider", "model", "ok", "attempts", "fallback", "ms", "tokens_in", "tokens_out")
 GATES = {"review": "review", "reply_gate": "reply"}
 
 
@@ -165,6 +172,38 @@ def tool_call_facts(chunk: dict) -> dict:
     }
 
 
+def llm_call_facts(chunk: dict) -> dict:
+    """The whitelisted part of an LLM call message: names and numbers only."""
+    return {key: chunk.get(key) for key in LLM_CALL_FACTS}
+
+
+_llm_call_route: ContextVar[tuple[Callable[[dict], None], str] | None] = ContextVar("llm_call_route", default=None)
+
+
+@contextmanager
+def llm_calls_reported_to(write: Callable[[dict], None], node: str) -> Iterator[None]:
+    """Route LLM call events to `write` for code that runs outside the node's own context (the agents)."""
+    token = _llm_call_route.set((write, node))
+    try:
+        yield
+    finally:
+        _llm_call_route.reset(token)
+
+
+def _current_node() -> str | None:
+    try:
+        return get_config().get("metadata", {}).get("langgraph_node")
+    except RuntimeError:
+        return None
+
+
+def report_llm_call(call: LlmCall) -> None:
+    """Send one LLM call to the live view of the graph run it belongs to; nothing outside a graph run."""
+    route = _llm_call_route.get()
+    write, node = route if route is not None else (stream_writer(), _current_node())
+    write({"type": LLM_CALL, "node": node, **asdict(call)})
+
+
 def stream_writer() -> Callable[[dict], None]:
     """LangGraph's writer for custom stream messages, or a no-op outside a graph run (e.g. a node unit test)."""
     try:
@@ -182,6 +221,8 @@ def stream_graph(graph, graph_input, config: dict, sink: EventSink) -> bool:
         if mode == "custom":
             if isinstance(chunk, dict) and chunk.get("type") == TOOL_CALL:
                 sink(TOOL_CALL, chunk.get("node"), tool_call_facts(chunk))
+            elif isinstance(chunk, dict) and chunk.get("type") == LLM_CALL:
+                sink(LLM_CALL, chunk.get("node"), llm_call_facts(chunk))
             continue
         name = chunk["name"]
         if "input" in chunk:  # a node started
