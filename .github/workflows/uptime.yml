@@ -1,24 +1,10 @@
-# Uptime (observability step A3): once a day, is the demo online and does its database answer?
-#
-#   GitHub's clock → this workflow → GET /api/health on the demo → "ok"? nothing to do : the run FAILS
-#   A failed scheduled run = an email from GitHub ("Run failed: Uptime"), to whoever last changed the cron below.
-#
-# Why daily and not every 5 minutes: Render's free service sleeps after 15 min without visits. A frequent check
-# would either report "down" at every wake-up or keep it awake all month (~744 of the 750 free hours).
-# The same call also keeps Supabase's free database from pausing after a week without activity.
-#
-# What Sentry cannot tell you, this does: a server that is down, or asleep and unable to wake, sends no error report.
-#
-# Needs: repo variable DEMO_URL (already used by deploy.yml). Test it now: Actions → Uptime → "Run workflow".
-# Note: GitHub turns scheduled workflows off after 60 days without activity in a public repo (it emails first).
 name: Uptime
 
 on:
   schedule:
-    - cron: "17 6 * * *" # 06:17 UTC daily (an odd minute: on the hour, GitHub's queue is busiest and runs late)
-  workflow_dispatch: # the "Run workflow" button
+    - cron: "17 6 * * *"
+  workflow_dispatch:
 
-# Never reads the repository: it only calls the demo.
 permissions: {}
 
 jobs:
@@ -28,10 +14,9 @@ jobs:
     env:
       DEMO_URL: ${{ vars.DEMO_URL }}
     steps:
-      - name: Call /api/health (wakes the service if it sleeps)
+      - name: Check /api/health
         run: |
           if [[ -z "$DEMO_URL" ]]; then echo "::error::repo variable DEMO_URL is not set"; exit 1; fi
-          # A sleeping free service takes ~1 min to wake: long timeout, then a few tries before calling it down.
           for i in 1 2 3 4; do
             body=$(curl -s --max-time 120 "$DEMO_URL/api/health" || true)
             if jq -e '.status == "ok"' <<< "$body" > /dev/null 2>&1; then
@@ -41,7 +26,5 @@ jobs:
             echo "try $i: ${body:-no answer}"
             sleep 30
           done
-          # 503 {"status": "database unavailable"} = the API runs but Supabase does not answer (paused? password?).
-          # No answer at all = the service is down: look at the Events and Logs pages of the service on Render.
           echo "::error::the demo is down or its database does not answer: last answer: ${body:-none}"
           exit 1

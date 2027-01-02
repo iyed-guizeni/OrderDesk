@@ -5,7 +5,7 @@ Off unless SENTRY_DSN is set: local development and tests send nothing.
 An error report leaves our servers, so it carries the minimum. Turned off below: the visitor's IP, cookies, headers,
 request bodies, query strings, local variables, SQL values and AI prompts or answers. Removed before sending: every
 exception message (it can quote an email or a model answer). What stays is enough to fix a bug: the exception type,
-the stack trace (our code, public anyway), the log message we wrote, our log lines before it, and the shared IDs
+the stack trace (our code, public anyway), the log templates we wrote (never their values), and the shared IDs
 (tenant, email, job, trace, request) as tags, to find the same email in the logs, the database and LangSmith.
 """
 
@@ -22,6 +22,8 @@ from orderdesk.tracing import EMAIL_ADDRESS
 
 Service = Literal["api", "worker"]
 REMOVED = "[removed: may quote client text]"
+REPORTED_STATUS_CODES = frozenset(range(500, 600)) - {503}
+BREADCRUMB_DATA_KEYS = frozenset({"fields"})
 
 # sentry-sdk 3 collects much of this by default: switch every kind of request and user data off, explicitly.
 DATA_COLLECTION: dict[str, Any] = {
@@ -42,8 +44,8 @@ DATA_COLLECTION: dict[str, Any] = {
 def init_error_tracking(service: Service, *, dsn: str | None = None, transport: Transport | None = None) -> bool:
     """Start error tracking for this process if SENTRY_DSN is set. Returns whether it is on.
 
-    Reported: unhandled API errors (5xx), and every log record at ERROR or above (with its traceback when logged
-    with exc_info): the worker logs a job that has used all its attempts that way. `transport` is for tests.
+    Reported: unhandled API errors and 5xx answers except the deliberate 503, and every log record at ERROR or above
+    (with its traceback when logged with exc_info). Log records keep only their template. `transport` is for tests.
     """
     dsn = dsn or os.environ.get("SENTRY_DSN") or None
     if dsn is None:
@@ -57,7 +59,10 @@ def init_error_tracking(service: Service, *, dsn: str | None = None, transport: 
         from sentry_sdk.integrations.fastapi import FastApiIntegration
         from sentry_sdk.integrations.starlette import StarletteIntegration
 
-        integrations += [StarletteIntegration(), FastApiIntegration()]
+        integrations += [
+            StarletteIntegration(failed_request_status_codes=REPORTED_STATUS_CODES),
+            FastApiIntegration(failed_request_status_codes=REPORTED_STATUS_CODES),
+        ]
     sentry_sdk.init(
         dsn=dsn,
         environment=os.environ.get("SENTRY_ENVIRONMENT") or "production",
@@ -86,8 +91,9 @@ def make_before_send(service: Service):
                 exception["value"] = REMOVED
             for frame in (exception.get("stacktrace") or {}).get("frames") or []:
                 frame.pop("vars", None)
-        if "logentry" in event:
-            event["logentry"] = _scrub(event["logentry"])
+        logentry = event.get("logentry")
+        if isinstance(logentry, dict):
+            event["logentry"] = {"message": _scrub(logentry.get("message"))}
         if "message" in event:
             event["message"] = _scrub(event["message"])
         request = event.get("request")
@@ -100,12 +106,17 @@ def make_before_send(service: Service):
     return before_send
 
 
-def keep_log_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
-    """Keep only our log lines as breadcrumbs (no outgoing-HTTP crumbs: URLs with parameters), without addresses."""
+def keep_log_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep only log lines as breadcrumbs, as their template without values, plus our own `fields`."""
     if crumb.get("type") != "log":
         return None
+    record = (hint or {}).get("log_record")
+    if record is not None:
+        crumb["message"] = str(record.msg)
     if "message" in crumb:
         crumb["message"] = _scrub(crumb["message"])
+    data = crumb.get("data") or {}
+    crumb["data"] = {key: value for key, value in data.items() if key in BREADCRUMB_DATA_KEYS}
     return crumb
 
 
