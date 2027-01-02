@@ -75,7 +75,7 @@ def agent_line(
     try:
         run = run_resolver_agent(llm, tools, system_prompt, build_user_prompt(line, resolution), metadata, on_tool_call)
     except AllProvidersFailed as error:
-        log.error("resolver agent could not run (line %s): %s", resolution.line_index, error)
+        log.warning("resolver agent could not run (line %s): %s", resolution.line_index, error)
         return _failed(resolution, "the agent could not run (LLM providers failed)")
     if run.proposal is None:
         return _failed(resolution, NO_ANSWER[run.stop_reason])

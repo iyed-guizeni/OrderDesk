@@ -31,6 +31,7 @@ from orderdesk.jobs.worker import (
 )
 from orderdesk.observability.errors import init_error_tracking
 from orderdesk.observability.logs import setup_logging
+from orderdesk.observability.memory import MemoryWatch
 from orderdesk.profiles.packs import get_pack
 from orderdesk.services.sandbox import clean_up
 from orderdesk.storage import LocalStorage
@@ -38,6 +39,7 @@ from orderdesk.tracing import make_tracing_client, workflow_tracing_enabled
 from orderdesk.workflow.tenant_graph import GraphCache, make_graph_opener
 
 CLEANUP_EVERY_SECONDS = 60 * 60
+MEMORY_CHECK_EVERY_SECONDS = 5 * 60
 
 
 def main() -> None:
@@ -79,6 +81,9 @@ def main() -> None:
                 print(f"processed {count} job(s)")
             else:
                 chores = []
+                memory_watch = MemoryWatch()
+                if memory_watch.start():
+                    chores.append(Every(MEMORY_CHECK_EVERY_SECONDS, memory_watch))
                 if settings.erp_backend == "demo":  # sandboxes exist only with the demo ERP
 
                     def cleanup() -> None:

@@ -120,7 +120,7 @@ def make_link_agent_node(llm: ToolBindable, profile: str, erp: ErpPort, book: Or
                 report,
             )
         except AllProvidersFailed as error:
-            log.error("linker agent could not run for tenant %s email %s: %s", *ids.values(), error)
+            log.warning("linker agent could not run for tenant %s email %s: %s", *ids.values(), error)
             return {**done, "link_problem": "the Linker agent could not run (LLM providers failed)"}
         if run.proposal is None:
             return {**done, "link_problem": NO_ANSWER[run.stop_reason]}
